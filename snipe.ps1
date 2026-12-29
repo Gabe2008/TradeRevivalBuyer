@@ -1,0 +1,214 @@
+# Watches the News Feed and catalog for resale listings far below normal, and buys one only after checking its page.
+$script:raps = @{}; $script:looked = @{}; $script:stockSeen = @{}
+. "$PSScriptRoot\invest.ps1"
+function Get-Lines($ws) {
+  $rows = @(); $row = @(); $m = 0
+  foreach ($w in @($ws) | Sort-Object { $_.y + $_.h / 2 }) { $c = $w.y + $w.h / 2
+    if ($row.Count -and $c - $m -gt 14 * $script:feedScale) { $rows += , @($row | Sort-Object x); $row = @() }
+    $row += $w; $m = $c }
+  if ($row.Count) { $rows += , @($row | Sort-Object x) }
+  , $rows
+}
+# Returns item listings: name, price (empty if the feed cut it off) and the link to click.
+function Read-Feed($words, [double]$scale = 1) {
+  $script:feedScale = $scale; $words = @($words)
+  $n = $words | Where-Object { $a = $_; $_.t -eq 'News' -and ($words | Where-Object { $_.t -eq 'Feed' -and [Math]::Abs($_.y - $a.y) -lt $a.h }) } | Select-Object -First 1
+  if (!$n) { return }
+  $entry = @()
+  foreach ($l in (Get-Lines ($words | Where-Object { $_.y -gt $n.y + $n.h * 1.5 -and $_.x -gt $n.x + 60 * $scale }))) { $t = ($l | ForEach-Object t) -join ' '
+    if ($t -match '\bago\b|\bjust n[oc]') {
+      $text = ($entry | ForEach-Object t) -join ' '; $i = -1; for ($k = 0; $k -lt $entry.Count; $k++) { if ($entry[$k].t -eq 'listed') { $i = $k; break } }
+      if ($i -ge 0 -and $i + 1 -lt $entry.Count -and $entry[$i + 1].t -notmatch '^Username') {
+        if ($text -match ' listed (.+?) #\S+ for ([\d,.]+)$') { [pscustomobject]@{ name=$Matches[1]; price=ConvertTo-Number $Matches[2]; link=$entry[$i + 1] } }
+        elseif ($text -match ' listed (.+?) ?(\.{2,}|…)') { $nm = $Matches[1] -replace '\s*#.*$', ''   # "#526" is only which copy it is, not part of the name
+          if ($nm) { [pscustomobject]@{ name=$nm; price=$null; link=$entry[$i + 1] } } } }
+      $entry = @() }
+    else { $entry += $l } }
+}
+# "New: Snowcat for 1" = the game itself announcing a drop. Returns name, price (empty if unread) and the link to click.
+function Read-News($words, [double]$scale = 1) {
+  $script:feedScale = $scale; $words = @($words)
+  $n = $words | Where-Object { $a = $_; $_.t -eq 'News' -and ($words | Where-Object { $_.t -eq 'Feed' -and [Math]::Abs($_.y - $a.y) -lt $a.h }) } | Select-Object -First 1
+  if (!$n) { return }
+  $script:newsAt = $n; $entry = @()
+  foreach ($l in (Get-Lines ($words | Where-Object { $_.y -gt $n.y + $n.h * 1.5 -and $_.x -gt $n.x + 60 * $scale }))) { $t = ($l | ForEach-Object t) -join ' '
+    if ($t -match '\bago\b|\bjust n[oc]') {
+      if ((($entry | ForEach-Object t) -join ' ') -match '^New ?[:;.] ?(.+?) for ?([\d,.]*)$' -and $entry.Count -ge 2) { $nm = $Matches[1]; $pr = $Matches[2]
+        if ($nm -notmatch '^Username') { [pscustomobject]@{ name=$nm; price=$(if ($pr) { ConvertTo-Number $pr }); link=$entry[1] } } }
+      $entry = @() }
+    else { $entry += $l } }
+}
+# Reads only the News Feed box (about 1/30 of a second once its place on screen is known).
+$script:newsAt = $null; $script:newsBox = $null; $script:newsTried = @{}; $script:feedDrop = $null; $script:watchNews = $false; $script:buying = $false
+function Get-News([System.Drawing.Bitmap]$b) {
+  $k = $b.Width / 3840; $all = New-Object System.Drawing.Rectangle ([int]($b.Width * .74)), ([int]($b.Height * .05)), ([int]($b.Width * .26)), ([int]($b.Height * .9))
+  $area = if ($script:newsBox) { [System.Drawing.Rectangle]::Intersect($script:newsBox, (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height)) } else { $all }
+  if ($area.Width -lt 50 -or $area.Height -lt 50) { $area = $all }
+  $script:newsAt = $null; Read-News (Read-Words $b $area $(if ($k -lt .39) { 3 } elseif ($k -lt .65) { 2.5 } else { 1 })) $k
+  $script:newsBox = if ($script:newsAt) { New-Object System.Drawing.Rectangle ([int]($script:newsAt.x - 40 * $k)), ([int]($script:newsAt.y - 30 * $k)), ([int](680 * $k)), ([int](830 * $k)) }
+}
+# Remembers a freshly announced item that isn't known yet, so the main loop buys it first.
+function Find-NewsDrop([System.Drawing.Bitmap]$b) {
+  if ($script:feedDrop -or !@($known).Count) { return }
+  foreach ($x in @(Get-News $b)) { $nm = $x.name
+    if ((Get-Key $nm).Length -lt 2 -or (Test-In $nm $script:newsTried.Values) -or (Test-In $nm $handled) -or (Test-In $nm $known) -or (@($known) + @($handled) | Where-Object { $_ -and (Test-CutName $_ $nm) })) { continue }
+    $script:feedDrop = $x; return }
+}
+# The game marks projected items with a small yellow triangle in the top left corner of the picture.
+function Test-Warning([System.Drawing.Bitmap]$bmp, $g) {
+  $u = $g.u; $cx = $g.navCatalog.x - $u * .0835 - $u * .14; $cy = $g.navCatalog.y + $u * .169; $r = $u * .012; $n = 0
+  for ($y = [int]($cy - $r); $y -lt $cy + $r; $y++) { for ($x = [int]($cx - $r); $x -lt $cx + $r; $x++) { $c = $bmp.GetPixel($x, $y); if ($c.R -gt 140 -and $c.R - $c.B -gt 50 -and $c.G -gt 90) { $n++ } } }
+  $n -gt $r * $r * .06
+}
+function Test-Projected { $h = Get-GameWindow; $s = Get-State; if (!$h -or !$s) { return $true }
+  $b = [TR.Win]::Capture($h); if (!$b) { return $true }; try { Test-Warning $b $s } finally { $b.Dispose() } }
+# Cheap resales may only use a small part of your credits, so most stays ready for new drops.
+$script:snipeLog = "$PSScriptRoot\snipes.csv"
+function Get-OverBudget($price, $balance, $cfg) {
+  if ($cfg.SaveForRareDrops -and $balance - $price -lt $cfg.SaveForRareDrops) { return "saving $($cfg.SaveForRareDrops) credits for rare drops" }
+  if ($price -gt $balance * $cfg.SnipeMaxPercentEach / 100) { return "$price is over $($cfg.SnipeMaxPercentEach)% of your credits, saving them for new drops" }
+  $spent = 0; if (Test-Path $script:snipeLog) { foreach ($x in Import-Csv $script:snipeLog -Encoding UTF8) { if ([datetime]$x.time -gt (Get-Date).AddDays(-1)) { $spent += [double]$x.price } } }
+  $spent += Get-Spent $script:investLog 1
+  if ($spent + $price -gt ($balance + $spent) * $cfg.SnipeMaxPercentPerDay / 100) { return "today's resale budget is used up, saving the rest for new drops" }
+}
+# Reads a sold-out item's page: title, RAP, best price and the reseller rows.
+function Read-Resale($words) {
+  $words = @($words); $g = Read-Game $words; if (!$g -or !$g.back -or $g.dialog) { return $null }
+  $u = $g.u; $hx = $g.navCatalog.x - $u * .0835
+  # Text by position, left and right halves separately, so wrapped or split lines still read in order.
+  $under = $words | Where-Object { $_.y -gt $g.navCatalog.y + $u * .05 }
+  $leftText = Join-Words ($under | Where-Object { $_.x -gt $hx + $u * .17 -and $_.x -lt $hx + $u * .69 }); $rightText = Join-Words ($under | Where-Object { $_.x -ge $hx + $u * .69 })
+  if ($leftText -notmatch 'Sold out') { return $null }
+  $res = $words | Where-Object { $_.t -eq 'Resellers' -and $_.x -gt $hx + $u * .6 } | Select-Object -First 1; if (!$res) { return $null }
+  $end = $words | Where-Object { $_.t -eq 'Sell' -and $_.x -gt $hx + $u * .6 -and $_.y -gt $res.y } | Select-Object -First 1
+  $endY = if ($end) { $end.y } else { $res.y + $u * .35 }
+  $col = $words | Where-Object { $_.x -gt $hx + $u * .17 -and $_.x -lt $hx + $u * .68 }
+  $meta = $col | Where-Object { $_.t -eq 'Limited' -and $_.y -gt $g.back.y } | Sort-Object y | Select-Object -First 1; if (!$meta) { return $null }
+  $title = Join-Words ($col | Where-Object { $_.y -gt $g.back.y + $u * .02 -and $_.y -lt $meta.y - $u * .018 })
+  $raps = @([regex]::Matches("$leftText # $rightText", 'RAP: ?([\d,.]+)') | ForEach-Object { ConvertTo-Number $_.Groups[1].Value } | Select-Object -Unique)
+  $best = if ($leftText -match 'Best price:? ?([\d,.]+)') { ConvertTo-Number $Matches[1] }
+  $top = Join-Words ($words | Where-Object { $_.y -lt $g.navCatalog.y - $u * .03 -and $_.x -gt $hx + $u * .5 })
+  $me = if ($top -match 'Logged in as (.+?)(?: \S{1,3})? [\d,.]+ Next') { $Matches[1] -replace '\s', '' }
+  $rows = @($words | Where-Object { $_.x -gt $hx + $u * .97 -and $_.x + $_.w -lt $hx + $u * 1.11 -and $_.y -gt $res.y + $u * .03 -and $_.y -lt $endY - $u * .02 -and $_.t -match '^\d[\d,.]*$' } | Sort-Object y | ForEach-Object {
+    $p = $_; $who = ($words | Where-Object { $_.x -gt $hx + $u * .76 -and $_.x -lt $p.x -and [Math]::Abs($_.y - $p.y) -lt $u * .02 -and $_.t -match '^[@O]' } | Select-Object -First 1).t
+    [pscustomobject]@{ price=ConvertTo-Number $p.t; seller=$who; buy=[pscustomobject]@{ t='Buy'; x=$hx + $u * 1.153; y=$p.y; w=$u * .012; h=$p.h } } })
+  # Lowest price on the 30 day chart: its scale is printed left of the chart, highest on top and lowest at the bottom.
+  $ph = $col | Where-Object { $_.t -eq 'history' } | Select-Object -First 1; $low = $null
+  if ($ph) { $sc = @($words | Where-Object { $_.x -gt $hx + $u * .14 -and $_.x + $_.w -lt $hx + $u * .27 -and $_.y -gt $ph.y - $u * .005 -and $_.y -lt $ph.y + $u * .2 -and $_.t -match '^\d[\d,.]*[KM]?$' } | ForEach-Object {
+      $m = if ($_.t -match 'K$') { 1000 } elseif ($_.t -match 'M$') { 1000000 } else { 1 }; if ($m -gt 1) { [double]($_.t -replace '[KM,]', '') * $m } else { ConvertTo-Number $_.t } } | Where-Object { $_ -ge 50 })
+    if ($sc.Count -ge 2) { $low = ($sc | Measure-Object -Minimum).Minimum } }
+  $own = if ($leftText -match 'You own ([\dOo]+) of this item') { ConvertTo-Number ($Matches[1] -replace '[Oo]', '0') }
+  $copies = if ($leftText -match '([\d,.]+) cop(?:y|ies) exist') { ConvertTo-Number $Matches[1] }
+  [pscustomobject]@{ copies=$copies; own=$own; low=$low; title=$title; rap=$(if ($raps.Count -eq 1) { $raps[0] }); best=$best; rows=$rows; me=$me; balance=$g.balance }
+}
+# Empty answer = good deal. Otherwise the reason not to buy.
+function Get-NoDeal($r, $cfg) {
+  if (!$r.rap -or $r.rap -lt 100) { return 'no clear RAP' }
+  if (!$r.rows.Count -or !$r.best) { return 'no listings readable' }
+  $p = $r.rows[0].price
+  if ($p -ne $r.best) { return "prices don't agree ($p vs $($r.best))" }
+  if ($r.me -and $r.rows[0].seller -and (Test-Same ($r.rows[0].seller -replace '^[@O]', '') $r.me)) { return 'your own listing' }
+  $high = Get-FallFrom $r.title $r.rap; if ($high) { return "its RAP is dropping fast ($high to $($r.rap)), so $p may not be cheap for long" }
+  # Not a steal, but still under its RAP: worth owning one copy to build your total RAP.
+  $fair = $p -gt $r.rap * $cfg.SnipeBelowPercentOfRAP / 100
+  if ($fair -and $p -gt $r.rap * $cfg.FairBuyPercentOfRAP / 100) { return "$p isn't cheap enough (RAP $($r.rap))" }
+  if ($fair -and $r.own -ne 0) { return $(if ($null -eq $r.own) { "couldn't read how many you own" } else { "you already own one, and $p isn't cheap enough for another (RAP $($r.rap))" }) }
+  $o = @($r.rows | Select-Object -Skip 1 | ForEach-Object price | Sort-Object)
+  if (!$fair -and $o.Count -and $p -gt $o[[Math]::Floor($o.Count / 2)] * .75) { return "others are selling for about the same, so the RAP looks inflated" }
+  if (!$r.low) { return "couldn't read its price history, so I can't rule out an inflated RAP" }
+  if ($r.rap -gt $r.low * 1.4) { return "its RAP shot up from $($r.low) to $($r.rap), so it may be inflated" }
+  $why = Get-Skip $p $r.balance $cfg; if ($why) { return $why }
+  Get-OverBudget $p $r.balance $cfg
+}
+function Get-ItemPage { $w = Get-Words; if ($w) { Read-Resale $w.words } }
+# The new title appears before the new prices, so wait for a complete page that reads the same twice.
+function Wait-Page([string]$name, $ms = 4500) {
+  $e = [Environment]::TickCount + $ms; $prev = ''; $last = $null
+  do { $r = Get-ItemPage
+    if ($r -and $r.title) { $last = $r
+      $full = $r.rap -and $r.best -and $r.rows.Count -and $r.rows[0].price -eq $r.best -and (Test-Title $r.title $name)
+      $now = "$($r.title)|$($r.rap)|$($r.best)|$(@($r.rows | ForEach-Object price) -join ',')"
+      if ($full -and $now -eq $prev) { return $r }; $prev = $now }
+    Pause-Ms 120 } while ([Environment]::TickCount -lt $e)
+  $last
+}
+# Reads whatever box the game shows after pressing a reseller's Buy button.
+function Get-ResaleBox { $w = Get-Words; if (!$w) { return $null }
+  $g = Read-Game $w.words; $all = ($w.words | ForEach-Object t) -join ' '; $m = [regex]::Match($(if ($g -and $g.boxText) { $g.boxText } else { $all }), 'Buy ([^?]+?) for ([\d,.]+) Credits')
+  [pscustomobject]@{ box=($all -match 'Confirm Purchase'); name=$(if ($m.Success) { $m.Groups[1].Value }); price=$(if ($m.Success) { ConvertTo-Number $m.Groups[2].Value }); confirm=$g.confirm; cancel=$g.cancel; done=$g.done; close=$g.close; balance=$g.balance } }
+function Test-Cheap($price, $rap, $cfg) { $price -gt 0 -and $rap -ge 100 -and $price -le $rap * [Math]::Max([double]$cfg.SnipeBelowPercentOfRAP, [double]$cfg.FairBuyPercentOfRAP) / 100 }
+# Goes through the whole catalog, cheapest first, and checks the first good buy it sees. Stops for a new Discord post.
+function Find-CatalogDeal($cfg, $post) {
+  $r = Get-Words; if (!$r) { return $false }; $s = Read-Game $r.words; if (!$s -or !$s.newest) { return $false }
+  $lo = $r.words | Where-Object { $_.t -match '^Low' -and [Math]::Abs($_.y - $s.newest.y) -lt $s.u * .025 } | Select-Object -First 1
+  if (!$lo -or !(Click-Word $lo)) { return $false }; Pause-Ms 800
+  $s = Get-State; if ($s -and $s.newest) { [void](Move-ToTop $s) }
+  Update-Picks $cfg
+  $seen = @{}; $still = 0; $e = (Get-Date).AddSeconds(30)
+  for ($n = 1; $still -lt 4 -and (Get-Date) -lt $e; $n++) {
+    $s = Get-State; if (!$s -or !$s.newest) { return $true }; $new = 0
+    foreach ($c in $s.cards) { $k = Get-Key $c.name; if (!$k) { continue }; if (!$seen[$k]) { $seen[$k] = 1; $new++; if (!$c.inStock) { Add-Price $c.name $c.price $c.rap } }
+      # Something in stock that I've never seen: stop here and look at the newest items right away.
+      if ($c.inStock -and $known -and !$script:stockSeen[$k] -and !(Test-In $c.name $known)) { $script:stockSeen[$k] = 1; return $true }
+      if ($c.inStock -or $c.odd -or $c.cy -lt $s.newest.y + $s.u * .08) { continue }
+      if ((!(Test-Cheap $c.price $c.rap $cfg) -or (Get-OverBudget $c.price $s.balance $cfg)) -and !(Test-InvestCard $c $s.balance $cfg)) { continue }
+      $j = "$k|$($c.price)|$($c.rap)"; if ($script:looked[$j] -and ((Get-Date) - $script:looked[$j]).TotalMinutes -lt 30) { continue }
+      $script:looked[$j] = Get-Date; $x1 = $c.cx; $y1 = $c.cy; [void](Invoke-Snipe { Click-At $x1 $y1 } $c.name $cfg); $script:scanAgain = $true; return $true }
+    if ($new) { $still = 0 } else { $still++ }
+    if ($script:feedDrop) { return $true }
+    if ($n % 5 -eq 0 -and $post) { if (Test-NewPost (Get-LastPost)) { $script:postHit = $true; return $true } }
+    Move-Grid $s -240 2
+    Pause-Ms 240 }
+  $true
+}
+function Get-Rap([string]$name) { foreach ($k in $script:raps.Keys) { if ((Test-Same $k $name) -or (Test-CutName $name $k)) { return $script:raps[$k] } } }
+
+function Invoke-Snipe([scriptblock]$open, [string]$name, $cfg) {
+  if (!(& $open)) { return 'failed' }
+  $got = 0
+  for ($i = 0; $i -lt 5; $i++) {
+    $r = Wait-Page $name; if (!$r) { return $(if ($got) { 'bought' } else { 'failed' }) }
+    if ($r.rap) { $script:raps[$r.title] = $r.rap }
+    if (!(Test-Title $r.title $name)) { Say "Opened '$($r.title)' instead of '$name', leaving it." Yellow; return 'failed' }
+    if ($r.rap) { Add-Price $r.title $r.best $r.rap }
+    $why = Get-NoDeal $r $cfg; $inv = $false
+    if ($why -and $cfg.InvestOn) { $no = Get-NoInvest $r $cfg; if (!$no) { $inv = $true; $why = $null } elseif (Test-Pick $r.title) { $why = "$why. Not investing: $no" } }
+    if ($why) { if (!$got) { Say "Checked $($r.title): $why." }; return $(if ($got) { 'bought' } else { 'pass' }) }
+    if (Test-Projected) { Say "Checked $($r.title): it has the projected warning, leaving it." Yellow; return $(if ($got) { 'bought' } else { 'pass' }) }
+    $p = $r.rows[0].price
+    if ($cfg.PracticeMode) { Say "PRACTICE: would have $(if ($inv) { 'invested in' } else { 'sniped' }) $($r.title) for $p (RAP $($r.rap))." Cyan; return 'pass' }
+    $again = Get-ItemPage; if (!$again -or $again.rows.Count -lt 1 -or $again.rows[0].price -ne $p -or $again.best -ne $p) { continue }   # must read the same twice
+    if ($inv) { Say "INVESTING in $($r.title): $p, RAP $($r.rap), up $([Math]::Round(((Get-Trend $r.title).growth - 1) * 100))% while I watched, $($r.copies) copies exist. Buying." Green } else { Say "DEAL: $($r.title) for $p, RAP $($r.rap). Buying." Green }
+    if (!(Click-Word $r.rows[0].buy)) { return 'failed' }
+    $e = [Environment]::TickCount + 4000; $b = $null
+    do { Pause-Ms 80; $b = Get-ResaleBox } while (!($b -and ($b.done -or ($b.box -and $b.confirm))) -and [Environment]::TickCount -lt $e)
+    if ($b -and $b.box -and !$b.done) {
+      if ($b.price -ne $p -or !(Get-Key $b.name).Contains((Get-Key $r.title))) { Say "The box says '$($b.name)' for $($b.price), expected $($r.title) for $p. Cancelling." Red; if ($b.cancel) { [void](Click-Word $b.cancel) } else { Close-Popup }; return 'failed' }
+      if (!(Click-Word $b.confirm)) { return 'failed' }
+      $e = [Environment]::TickCount + 5000; do { Pause-Ms 80; $b = Get-ResaleBox } while (!($b -and $b.done) -and [Environment]::TickCount -lt $e) }
+    if ($b -and $b.done) { if ($b.close) { [void](Click-Word $b.close) }; $ok = $true }
+    else { Close-Popup; $now = (Get-State).balance; $ok = $null -ne $now -and $now -le $r.balance - $p * .5 }
+    if (!$ok) { Say "Didn't get $($r.title). Someone was probably faster." Yellow; return $(if ($got) { 'bought' } else { 'failed' }) }
+    [pscustomobject]@{ time=(Get-Date).ToString('o'); name=$r.title; price=$p; rap=$r.rap } | Export-Csv $(if ($inv) { $script:investLog } else { $script:snipeLog }) -Append -NoTypeInformation -Encoding UTF8
+    $got++; Say "$(if ($inv) { 'INVESTED in' } else { 'SNIPED' }) $($r.title) for $p (RAP $($r.rap))" Green; [Console]::Beep(1500, 300); Pause-Ms 500
+    if ($p -gt $r.rap * $cfg.SnipeBelowPercentOfRAP / 100) { return 'bought' } }   # fair buys: one copy only
+  'bought'
+}
+# One quick pass. $idle = you're not using the PC, so it may also open pages just to learn an item's RAP.
+function Find-Snipe($s, [bool]$idle, $cfg) {
+  if ($cfg.SnipeBelowPercentOfRAP -le 0 -or !$s) { return $false }
+  foreach ($c in $s.cards) { if ($c.rap) { $script:raps[$c.name] = $c.rap; if (!$c.inStock) { Add-Price $c.name $c.price $c.rap } } }
+  Step 'copying the news feed'; $h = Get-GameWindow; $b = if ($h) { [TR.Win]::Capture($h) }; if (!$b) { return $false }
+  try { $x = [int]($b.Width * .74); $k = $b.Width / 3840
+    $feed = @(Read-Feed (Read-Words $b (New-Object System.Drawing.Rectangle $x, ([int]($b.Height*.05)), ($b.Width - $x), ([int]($b.Height*.9))) $(if ($k -lt .39) { 3 } elseif ($k -lt .65) { 2.5 } else { 1.5 })) $k) } finally { $b.Dispose() }
+  Step 'checking the feed'; $jobs = @()
+  foreach ($c in $s.cards) { if (!$c.inStock -and !$c.odd -and (Test-Cheap $c.price $c.rap $cfg)) { $x1 = $c.cx; $y1 = $c.cy; $jobs += @{ name=$c.name; key="$(Get-Key $c.name)|$($c.price)"; wait=30; sure=$true; open={ Click-At $x1 $y1 }.GetNewClosure() } } }
+  foreach ($f in $feed) { $rap = Get-Rap $f.name; $l = $f.link
+    $go = if ($f.price -and $rap) { Test-Cheap $f.price $rap $cfg } elseif ($f.price) { $idle -and $f.price -le $s.balance } else { $idle }
+    if ($go) { $jobs += @{ name=$f.name; key="$(Get-Key $f.name)|$(if ($rap -or !$f.price) { $f.price } else { 'learn' })"; wait=30; sure=[bool]($f.price -and $rap); open={ Click-Word $l }.GetNewClosure() } } }
+  foreach ($j in $jobs) { if ($script:looked[$j.key] -and ((Get-Date) - $script:looked[$j.key]).TotalMinutes -lt $j.wait) { continue }
+    # Each page takes several seconds away from watching for drops, so only peek at unknown items every 2 minutes.
+    if (!$j.sure) { if ($script:peekAt -and ((Get-Date) - $script:peekAt).TotalSeconds -lt 120) { continue }; $script:peekAt = Get-Date }
+    $script:looked[$j.key] = Get-Date; [void](Invoke-Snipe $j.open $j.name $cfg); return $true }
+  $false
+}

@@ -1,0 +1,307 @@
+# Clicking, buying and Discord checks.
+# F6 = bet on the random fighter shown, F7 = bet on the best guess shown. (Not F9: Roblox uses that for its console.)
+function Test-BetKey {
+  if ([TR.Win]::GetAsyncKeyState(0x75) -ne 0) { $script:betKey = Get-Date; $script:betBest = $false } elseif ([TR.Win]::GetAsyncKeyState(0x76) -ne 0) { $script:betKey = Get-Date; $script:betBest = $true }
+  if (!$script:betKey -or !$script:betsOn -or $script:hands -or $script:betting) { return }   # never between moving the mouse and clicking, or while typing
+  if (!$script:online) { $script:betKey = $null; Say "I can't see the Trade Revival menu yet, so that key did nothing. Try again in a few seconds." Yellow; return }
+  $script:betRuns++; Invoke-Bet $cfg
+}
+$script:betRuns = 0
+$script:beatAt = $null
+# Shows away.ps1 that the bot isn't frozen, and keeps the PC and screen from dozing off.
+function Send-Beat { if ($script:beatAt -and $script:beatAt.Elapsed.TotalSeconds -lt 20) { return }
+  $script:beatAt = [Diagnostics.Stopwatch]::StartNew(); [TR.Win]::StayAwake()
+  try { Set-Content "$PSScriptRoot\alive.txt" (Get-Date -Format 's') } catch { }
+  if ([TR.Win]::IdleSeconds() -gt 240) { [TR.Win]::mouse_nudge(); $script:mine = [TR.Win]::LastInput() } }
+# Minutes since you last touched the mouse or keyboard yourself (the bot's own clicks don't count).
+$script:userAt = Get-Date
+function Get-UserGone { ((Get-Date) - $script:userAt).TotalMinutes }
+$script:lastLook = $null
+function Test-Stop {
+  # Writes down any time the bot was too busy to listen, so a freeze can be tracked down.
+  if ($Away) { if ($script:lastLook -and $script:lastLook.Elapsed.TotalSeconds -gt 4) { $busy = [Math]::Round($script:lastLook.Elapsed.TotalSeconds, 1); $script:lastLook = $null; Step 'x'; Say "(Was busy for $busy seconds: $($script:slowName) took $([Math]::Round($script:slowMs / 1000, 1)).)" DarkGray }
+    $script:lastLook = [Diagnostics.Stopwatch]::StartNew(); Step 'after listening'; $script:slowMs = 0 }
+  if ($Away) { if ([TR.Win]::LastInput() -ne $script:mine -and [TR.Win]::IdleSeconds() -lt 1) { $script:userAt = Get-Date }; Send-Beat }
+  if ([TR.Win]::GetAsyncKeyState(0x77) -ne 0) { Say 'F8 pressed, stopped.' Yellow; exit 88 }
+  Test-BetKey; Test-Session }
+function Pause-Ms($ms) { $e = [Environment]::TickCount + $ms; while ([Environment]::TickCount -lt $e) { Test-Stop; Start-Sleep -Milliseconds 40 } }
+# Reads the menu area. If busy scenery hides the menu bar from the reader, read just that strip again up close.
+function Read-Area([System.Drawing.Bitmap]$b) {
+  $zoom = if ($b.Width -lt 1500) { 3.5 } elseif ($b.Width -lt 2400) { 2.5 } elseif ($script:quick) { 1 } else { 1.3 }; $x = [int]($b.Width*.16); $w = [int]($b.Width*.62)
+  $all = @(Read-Words $b (New-Object System.Drawing.Rectangle $x, 0, $w, ([int]($b.Height*.78))) $zoom)
+  if (!(Read-Game $all)) { $cut = [int]($b.Height*.16); $strip = @(Read-Words $b (New-Object System.Drawing.Rectangle $x, 0, $w, $cut) $zoom)
+    if (Read-Game $strip) { $all = $strip + @($all | Where-Object { $_.y -gt $cut } | ForEach-Object { $_.line += 1000; $_ }) } }
+  $all
+}
+function Get-Words([bool]$sort = $false) {
+  Test-Stop; $h = Get-GameWindow; if (!$h -or [TR.Win]::IsIconic($h)) { return $null }
+  Step 'copying the game picture'; $runs = $script:betRuns; $b = [TR.Win]::Capture($h); Step 'game picture copied'; if (!$b) { return $null }
+  try {
+    $r = @{ words = @(Read-Area $b); w = $b.Width; h = $b.Height; newestOn = $true }
+    if ($sort) { $g = Read-Game $r.words; if ($g -and $g.newest) { $r.newestOn = Test-NewestOn $b $g; $r.barTop = Test-BarTop $b $g } }
+    if ($script:watchNews -and !$script:buying -and $script:online) { Find-NewsDrop $b }
+    if ($script:betRuns -eq $runs) { return $r } } finally { $b.Dispose() }
+  Get-Words $sort   # a bet was placed while reading, so this picture is old: look again
+}
+# The Newest button is dark blue while the catalog is sorted by it, and gray otherwise.
+function Test-NewestOn([System.Drawing.Bitmap]$bmp, $g) { $c = $bmp.GetPixel([int]($g.newest.x - $g.u * .012), [int]($g.newest.y + $g.newest.h / 2)); $c.B - $c.R -gt 50 }
+# Is the catalog's scrollbar at the very top? (Scrolling by exact rows looks the same as the top otherwise.) No answer = no scrollbar found.
+function Test-BarTop([System.Drawing.Bitmap]$bmp, $g) {
+  $x = [int]($g.navCatalog.x + $g.u * 1.1532); $y0 = $g.navCatalog.y; $hit = $null
+  for ($f = .176; $f -lt .8; $f += .004) { $y = [int]($y0 + $g.u * $f); if ($x -ge $bmp.Width -or $y -ge $bmp.Height) { break }
+    $c = $bmp.GetPixel($x, $y); if ($c.R -gt 180 -and $c.R -lt 230 -and [Math]::Abs($c.R - $c.B) -lt 6) { $hit = $f; break } }
+  if ($hit) { $hit -lt .181 }
+}
+function Get-State([bool]$sort = $false) {
+  $r = Get-Words $sort; if (!$r) { return $null }
+  if (Test-DisconnectBox $r.words $r.w $r.h) { Set-Offline 'Roblox shows a Disconnected message.'; return $null }
+  if ($Away) { Update-Notice $r.words $r.w $r.h }
+  Step 'understanding the page'; $g = Read-Game $r.words; Step 'page understood'; if ($g) { $g | Add-Member newestOn ($null -eq $r.newestOn -or $r.newestOn) -Force; $g | Add-Member barTop $r.barTop -Force }; $g
+}
+# While offline: press Reconnect if it's a restart, and wait for the Trade Revival menu. Returns $true once back in.
+function Wait-Back {
+  $r = Get-Words; if (!$r) { return $false }
+  if (Test-DisconnectBox $r.words $r.w $r.h) { $script:seenMenu = 0
+    if ($Away) { $box = ($r.words | Where-Object { $_.x -gt $r.w * .3 -and $_.x -lt $r.w * .7 -and $_.y -gt $r.h * .25 -and $_.y -lt $r.h * .72 } | ForEach-Object t) -join ' '
+      if ((Get-BoxVerdict $box) -eq 'stop') { $script:stopSeen++; if ($script:stopSeen -ge 3) { Stop-Program "Roblox says: $box. That's not a restart, so I'm staying out." }; return $false } else { $script:stopSeen = 0 } }
+    $re = $r.words | Where-Object { $_.t -match '^Reconnect$' } | Select-Object -Last 1
+    if ($re -and $script:reTry -lt 8 -and (Get-Date) -gt $script:reNext -and (Test-CanReconnect (($r.words | ForEach-Object t) -join ' '))) {
+      $script:reTry++; $script:reNext = (Get-Date).AddSeconds(15); Say "Pressing Reconnect (try $($script:reTry))."
+      $script:online = $true; try { [void](Click-Word $re) } finally { $script:online = $false } }
+    return $false }
+  if (((Get-Date) - $script:offAt).TotalSeconds -lt 3 -or !(Read-Game $r.words)) { $script:seenMenu = 0; return $false }
+  $script:seenMenu++
+  if ($script:seenMenu -lt 3) { return $false }
+  $script:online = $true; $true
+}
+# Closes a leftover popup without ever pressing Confirm or Buy.
+function Close-Popup {
+  $r = Get-Words; if (!$r) { return }
+  $x = $r.words | Where-Object { $_.t -match '^(OK|Okay|Close|Cancel)$' -and $_.y -gt $r.h * .4 -and $_.x -gt $r.w * .35 -and $_.x -lt $r.w * .65 } | Select-Object -Last 1
+  if ($x) { [void](Click-Word $x); Pause-Ms 250 }
+}
+function Set-Front($h) {
+  for ($i = 0; $i -lt 5 -and [TR.Win]::GetForegroundWindow() -ne $h; $i++) { [TR.Win]::TapAlt(); [void][TR.Win]::SetForegroundWindow($h); Pause-Ms 150 }
+  [TR.Win]::GetForegroundWindow() -eq $h
+}
+function Click-At($x, $y) { $was = $script:hands; $script:hands = $true; try { Click-Now $x $y } finally { $script:hands = $was } }
+function Click-Now($x, $y) {
+  Test-Stop; if (!$script:online) { return $false }
+  $h = Get-GameWindow
+  if (!$h -or !(Set-Front $h)) { Say "Couldn't bring Roblox to the front, so nothing was clicked." Red; return $false }
+  $o = [TR.Win]::Origin($h); $px = [int]($o.X + $x); $py = [int]($o.Y + $y); [TR.Win]::SlideTo($px, $py); Pause-Ms 40
+  # Never click anything but the game: if another window covers this spot, lift the game above it or don't click.
+  if ([TR.Win]::TopAt($px, $py) -ne $h) { [TR.Win]::Raise($h); Start-Sleep -Milliseconds 120
+    if ([TR.Win]::TopAt($px, $py) -ne $h) { if (!$script:coverAt -or ((Get-Date) - $script:coverAt).TotalMinutes -gt 5) { $script:coverAt = Get-Date; Say 'Another window is covering that spot in the game, so I did not click.' Yellow }; return $false } }
+  [TR.Win]::Click(); $script:mine = [TR.Win]::LastInput(); $true
+}
+function Click-Word($w) { Click-At ($w.x + $w.w / 2) ($w.y + $w.h / 2) }
+function Set-Quantity($box, [int]$n, [bool]$enter = $true, [int]$settle = 250) {
+  $was = $script:hands; $script:hands = $true
+  try {
+  if (!(Click-Word $box)) { return $false }
+  Pause-Ms $settle; if ([TR.Win]::GetForegroundWindow() -ne (Get-GameWindow)) { return $false }
+  if ($enter -and $settle -lt 250) { [TR.Win]::TypeQuick($n) } elseif ($enter) { [TR.Win]::TypeNumber($n) } else { [TR.Win]::TypeDigits($n) }; $script:mine = [TR.Win]::LastInput(); Pause-Ms 120; $true
+  } finally { $script:hands = $was }
+}
+# While waiting, two out of three looks are quick ones (less than half the time), the third is a careful one.
+$script:quick = $false
+function Wait-State([scriptblock]$ok, $ms = 4000) {
+  $e = [Environment]::TickCount + $ms; $look = 0
+  do { $look++; $script:quick = $look % 3 -ne 0; try { $s = Get-State } finally { $script:quick = $false }
+    if ($s -and (& $ok $s)) { return $s }; Pause-Ms 30 } while ([Environment]::TickCount -lt $e)
+}
+# The catalog keeps its scroll position even after reopening, and new drops only show at the very top.
+function Test-AtTop($s) { if ($s.barTop -eq $false) { return $false }; if (!$s.cards.Count) { return $true }; @($s.cards | Where-Object { [Math]::Abs(($_.cy - $s.newest.y) / $s.u - .157) -lt .02 }).Count -gt 0 }
+function Move-Grid($s, [int]$wheel, [int]$times) {   # the wheel only scrolls what's under the mouse
+  $h = Get-GameWindow; if (!$h -or !(Set-Front $h)) { return }
+  $o = [TR.Win]::Origin($h); $was = $script:hands; $script:hands = $true
+  try { [void][TR.Win]::SetCursorPos([int]($o.X + $s.newest.x), [int]($o.Y + $s.newest.y + $s.u * .3)); [TR.Win]::mouse_nudge()
+    for ($i = 0; $i -lt $times; $i++) { [TR.Win]::Wheel($wheel); Start-Sleep -Milliseconds 15 }; $script:mine = [TR.Win]::LastInput() } finally { $script:hands = $was }
+}
+function Move-ToTop($s) {
+  for ($i = 0; $i -lt 5 -and $s -and $s.newest -and !(Test-AtTop $s); $i++) { Move-Grid $s 240 25; Pause-Ms 350; $s = Get-State $true }
+  $s
+}
+# Refresh = close the catalog, open it again, and make sure it's sorted by Newest.
+function Open-Newest {
+  $s = Get-State; if (!$s) { return }
+  # A box left open covers everything, so close it first (never with Confirm).
+  if ($s.dialog -or $s.done -or $s.cancel) { if ($s.done -and $s.close) { [void](Click-Word $s.close) } elseif ($s.cancel) { [void](Click-Word $s.cancel) } else { Close-Popup }
+    Pause-Ms 300; $s = Get-State; if (!$s -or $s.dialog -or $s.done -or $s.cancel) { return } }
+  if ($s.newest -or $s.back) {
+    if (!(Click-Word $s.closeX)) { return }
+    $c = Wait-State { param($q) !$q.newest -and !$q.back } 1500
+    if ($c) { $s = $c } }
+  if (!$s.newest) { if (!$s.navCatalog -or !(Click-Word $s.navCatalog)) { return }; $s = Wait-State { param($q) $q.newest } }
+  # Click Newest and make sure it took: any other order would make old items look like new drops.
+  for ($i = 0; $i -lt 3 -and $s -and $s.newest; $i++) { [void](Click-Word $s.newest); Pause-Ms 350; $s = Get-State $true; if ($s -and $s.newestOn -ne $false) { break } }
+  if ($s -and $s.newest) { [void](Move-ToTop $s) }
+}
+# The game itself still sells it: it says resale isn't open yet, or shows copies left without any sold-out sign.
+function Test-InStock($q) { ($null -eq $q.pageLeft -or $q.pageLeft -gt 0) -and ($q.resaleClosed -or ($q.pageLeft -gt 0 -and !$q.soldOut)) }
+# Keeps a picture of a drop that couldn't be bought (the last 20), so the reason can be checked later.
+function Save-DropShot([string]$name) {
+  try { $dir = "$PSScriptRoot\drop-problems"; New-Item -ItemType Directory -Force $dir | Out-Null; $b = [TR.Win]::Capture((Get-GameWindow)); if (!$b) { return }
+    try { Save-Small $b "$dir\$(Get-Date -Format 'MM-dd HH-mm-ss') $(Get-Key $name).jpg" } finally { $b.Dispose() }
+    Get-ChildItem "$dir\*.jpg" | Sort-Object LastWriteTime -Descending | Select-Object -Skip 20 | Remove-Item } catch { }
+}
+# Copies to ask for: what credits, limit and stock allow, minus what the drop rule holds back.
+$script:gotCopies = @{}; $script:dropBudget = @{}; $script:boxPrice = @{}
+function Get-Most($price, $page, $cfg, [string]$name) {
+  $n = Get-Quantity $price $page.balance $cfg.KeepCredits $page.canBuy $page.pageLeft; $cap = Get-DropCap $price $page.pageTotal $cfg
+  if ($null -ne $cap) { $n = [Math]::Min($n, [Math]::Max(0, $cap - [int]$script:gotCopies[(Get-Key $name)])) }
+  # The budget is set once per drop, so buying in several rounds can't stretch it. At least one copy, unless it's a pricey one that isn't rare.
+  $k = Get-Key $name; if ($null -eq $script:dropBudget[$k]) { $script:dropBudget[$k] = Get-DropBudget $page.balance $page.pageTotal $cfg $price }
+  $room = [Math]::Floor($script:dropBudget[$k] / $price); if ($price -le $cfg.DropBigPrice -or (Test-Rare $page.pageTotal $cfg)) { $room = [Math]::Max(1, $room) }
+  $n = [Math]::Min($n, [Math]::Max(0, $room - [int]$script:gotCopies[$k]))
+  [int]$n
+}
+# Opens an item from the catalog. While a drop is selling fast its card keeps changing and the game can miss a click,
+# so if the catalog is still showing, find the card again (it may have moved) and click it again right away.
+function Open-Card($card) {
+  if ($card.feed) {   # straight from the News Feed: find the link again right before clicking, since the feed keeps moving
+    for ($i = 0; $i -lt 2; $i++) { $h = Get-GameWindow; if (!$h -or !(Set-Front $h)) { return $null }; $b = [TR.Win]::Capture($h); if (!$b) { return $null }
+      try { $l = Get-News $b | Where-Object { Test-Same $_.name $card.name } | Select-Object -First 1 } finally { $b.Dispose() }
+      if (!$l -or !(Click-Word $l.link)) { return $null }
+      $s = Wait-State { param($q) $q.buy -and $q.title -and (Test-Title $q.title $card.name) } 1800; if ($s) { return $s } }
+    return $null }
+  $c = $card; $end = [Environment]::TickCount + 15000
+  for ($try = 1; $try -le 8 -and [Environment]::TickCount -lt $end; $try++) {
+    # Every other try clicks the name under the picture instead.
+    if (!(Click-At $c.cx $(if ($try % 2 -eq 0 -and $c.y) { $c.y - ($c.y - $c.cy) * .42 } else { $c.cy }))) { return $null }
+    $s = Wait-State { param($q) $q.buy -or $q.back } 700
+    if (!$s) { $q = Get-State; if ($q -and !$q.newest) { $s = Wait-State { param($q) $q.buy -or $q.back -or $q.newest } 4000 } elseif ($q) { $s = $q } }
+    if ($s -and ($s.buy -or $s.back)) { if ($try -gt 1) { Say "($($card.name) opened on click $try.)" DarkGray }; return $s }
+    if (!$s) { return $null }
+    $again = $s.cards | Where-Object { Test-Same $_.name $card.name } | Select-Object -First 1
+    if ($again) { if (!$again.inStock -and $null -eq $again.left -and !$again.odd) { Say "$($card.name) sold out before its page opened." Yellow; return $null }; $c = $again }
+  }
+}
+function Test-Loaded($q) { $null -ne $q.pageLeft -and $q.limitRead }
+# Opens the item, checks it, and only confirms if the game's own box shows the same item, quantity and total.
+function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $tPage = 0; $tBox = 0
+  $s = if ($card.here) { $card.here } else { Open-Card $card }
+  if (!$s) { Say "Couldn't open $($card.name)$(if ($card.feed) { ' from the News Feed, trying the catalog' })." Yellow; return 'failed' }
+  # Usually everything is there on the first look. A price that stays unreadable isn't worth waiting for if it's known already.
+  if (!($s.buy -and $s.title -and $s.price)) { $s = Wait-State { param($q) $q.buy -and $q.title -and $q.price } $(if ($script:boxPrice[(Get-Key $card.name)]) { 400 } else { 1200 }) }
+  # Price or name unreadable on the page: carry on, the confirm box shows both.
+  if (!$s) { $s = Wait-State { param($q) $q.buy -or $q.maxed } 3000 }
+  if ($s -and !$s.buy -and $s.maxed) { Say "You already own the most copies of $($card.name) the game allows." Yellow; return 'skipped' }
+  # The Buy button shows up before the "482 of 1000 remaining, you can buy 20 more" lines. Buying before those are there means buying just 1.
+  if ($s -and !(Test-Loaded $s)) { $m = Wait-State { param($q) $q.buy -and (Test-Loaded $q) } 2500; if ($m) { if (!$m.title) { $m.title = $s.title }; if (!$m.price) { $m.price = $s.price }; $s = $m } }
+  if (!$s) { Say "No Buy button for $($card.name) (it may have sold out)." Yellow; return 'failed' }
+  # The stock line can load a moment after the Buy button, so give it time before judging.
+  if (!(Test-InStock $s)) { $more = Wait-State { param($q) $q.buy -and (Test-InStock $q) } 3000; if ($more) { $s = $more } }
+  if (!$s.title) { $s.title = $card.name }; if (!$s.price) { $s.price = if ($card.price) { $card.price } else { $script:boxPrice[(Get-Key $card.name)] } }
+  $full = $s.title   # the page has the whole name; the confirm box must match it
+  if (Test-CutName $full $card.name) { $full = $card.name }   # unless the page cut it short
+  if (!(Test-Title $s.title $card.name)) { Say "Opened '$($s.title)' instead of '$($card.name)', backing out." Red; return 'failed' }
+  if (!(Test-InStock $s)) { Say "NOT buying $($card.name): its page doesn't prove it's in stock (sold out or resale)." Yellow; return 'skipped' }
+  if ($card.price -and $card.price -ne $s.price) { Say "NOT buying $($card.name): catalog said $($card.price) but its page says $($s.price)." Yellow; return 'skipped' }
+  if ($real -and ($known | Where-Object { (Test-Same $_ $card.name) -or (Test-Same $_ $full) })) { Say "NOT buying $($card.name): it isn't new." Yellow; return 'skipped' }
+  $why = if ($s.price -or $null -eq $s.balance) { Get-Skip $s.price $s.balance $cfg }; if ($why) { Say "Skipped $($card.name): $why" Yellow; if ($why -match 'could not read') { return 'failed' }; return 'skipped' }
+  $expect = $s.price; $page = $s; $tPage = $clock.ElapsedMilliseconds
+  $most = if ($expect) { Get-Most $expect $s $cfg $full } else { 1 }
+  $cap = if ($expect) { Get-DropCap $expect $s.pageTotal $cfg }
+  if ($null -ne $cap -and $real) { $has = [int]$script:gotCopies[(Get-Key $full)]; if ($has -ge $cap) { return 'skipped' }
+    if (!$has) { Say "$($card.name) costs over $($cfg.DropBigPrice) ($(if ($s.pageTotal) { $s.pageTotal } else { 'unknown' }) made), so buying $cap at most." } }
+  if ($most -lt 1 -and $expect -and (Get-Quantity $expect $s.balance $cfg.KeepCredits $s.canBuy $s.pageLeft) -ge 1) {
+    if (!$script:gotCopies[(Get-Key $full)]) { Say "Skipped $($card.name): $expect credits is over a quarter of what you have, and it isn't rare." Yellow }; return 'skipped' }
+  if ($most -lt 1) { Say "Skipped $($card.name): the game won't let you buy any more of it." Yellow; return 'skipped' }
+  if (!$page.qtyBox -or $justOne) { $most = 1 }
+  # Try the most copies first. If the box doesn't show that number, cancel and type it again slower, then settle for 1.
+  $ok = $false; $script:more = $false; $try = 0
+  foreach ($n in $(if (!$page.qtyBox) { ,1 } elseif ($most -eq 1) { 1, 1 } else { $most, $most, 1 })) { $try++
+    # The box already says 1, so there's nothing to type for a single copy.
+    if ($page.qtyBox -and ($n -gt 1 -or $try -gt 1) -and !(Set-Quantity $page.qtyBox $n $true $(if ($try -gt 1) { 700 } else { 180 }))) { return 'failed' }
+    if (!(Click-Word $page.buy)) { return 'failed' }
+    $s = Wait-State { param($q) $q.dialog -and $q.confirm -and $q.cancel } 6000
+    if (!$s) { Say 'The confirm box did not show up in time. Closing anything left open and trying again.' Red; Close-Popup; return 'failed' }
+    $d = $s.dialog
+    if (!$expect -and $d.qty -ge 1 -and $d.price -gt 0) { $expect = [long]($d.price / $d.qty); $script:boxPrice[(Get-Key $card.name)] = $expect; $why = Get-Skip $expect $page.balance $cfg; if ($why) { Say "Skipped $($card.name): $why" Yellow; [void](Click-Word $s.cancel); return 'skipped' }; $most = Get-Most $expect $page $cfg $full
+      if ($most -lt 1) { Say "Skipped $($card.name): saving for rare drops." Yellow; [void](Click-Word $s.cancel); return 'skipped' } }
+    $sum = $expect * $n
+    for ($look = 1; $look -le 2; $look++) {   # doesn't match: look once more, carefully, before cancelling
+    $ok = $d.qty -eq $n -and ($d.price -eq $sum -or $d.price -eq $expect) -and (Test-Same $d.name $full)
+    # The game caps how many fit in one purchase (50). Fewer than asked is fine if the total matches that number exactly.
+    if (!$ok -and $d.qty -ge 1 -and $d.qty -lt $n -and $d.price -eq $expect * $d.qty -and (Test-Same $d.name $full)) { $n = [int]$d.qty; $sum = $expect * $n; $ok = $true }
+    if ($ok -or $look -eq 2) { break }; $q = Get-State; if (!$q -or !$q.dialog -or !$q.confirm -or !$q.cancel) { break }; $s = $q; $d = $s.dialog }
+    if ($ok) { break }
+    Say "The box says $($d.qty)x $($d.name) for $($d.price), expected ${n}x $($card.name) for $sum. Cancelling." Red
+    [void](Click-Word $s.cancel); Pause-Ms 300
+    if ($d.qty -eq $n) { break }   # quantity was right, so the item or price is wrong: don't try again
+  }
+  if (!$ok) { return 'failed' }
+  $tBox = $clock.ElapsedMilliseconds
+  if (!$real) { Say "Box checked: ${n}x $($card.name) for $sum. (Page ready after $([Math]::Round($tPage / 1000, 1))s, box after $([Math]::Round($tBox / 1000, 1))s)"; [void](Click-Word $s.cancel); Pause-Ms 300; return 'rehearsed' }
+  # Go again if more are allowed. "1" can also mean the limit wasn't readable, so check that once more too.
+  $script:more = $n -lt $most -or ($most -eq 1 -and $page.canBuy -eq 1 -and $page.pageLeft -gt 1 -and !$justOne -and !$script:oneMore); $script:oneMore = $most -eq 1
+  if (!(Click-Word $s.confirm)) { return 'failed' }
+  $gk = Get-Key $full; $script:gotCopies[$gk] = [int]$script:gotCopies[$gk] + $n   # counted as soon as it's confirmed, so it can never go over
+  $s = Wait-State { param($q) $q.done } 6000
+  if (!$s) {
+    # After a restart the stock count can be wrong. Your credits show whether it really went through.
+    Close-Popup; $now = (Get-State).balance; $was = $page.balance
+    if ($null -ne $now -and $now -le $was - $sum * .5) { Say "BOUGHT ${n}x $($card.name) (credits went from $was to $now)" Green; [Console]::Beep(1200, 300); return 'bought' }
+    if ($null -ne $now -and $now -ge $was -and $sum -ge 2000) { Say "$($card.name) says it's in stock, but the purchase didn't go through." Yellow; $script:gotCopies[$gk] -= $n; return 'nosale' }
+    Say "Clicked Confirm on $($card.name) but never saw 'Purchase Complete'. Check your inventory." Red; return 'unsure' }
+  if ($s.close) { [void](Click-Word $s.close); Pause-Ms 200 }
+  Say "BOUGHT ${n}x $($card.name) for $sum total ($expect each, confirmed after $([Math]::Round($tBox / 1000, 1))s)" Green; [Console]::Beep(1200, 120); 'bought'
+}
+# Buys a drop, then goes again on the same page until your credits, the limit or the stock runs out (one purchase only holds so many).
+function Buy-Drop($d, [bool]$one) {
+  $script:buying = $true; $script:oneMore = $false
+  try { $r = Buy-Item $d $true $one; if ($r -ne 'bought') { Save-DropShot $d.name; return $r }
+    for ($i = 0; $i -lt 25 -and $script:more -and $script:online; $i++) {
+      $q = Wait-State { param($q) $q.buy -and $q.title -and !$q.dialog -and !$q.done } 1500
+      if ($q -and (Test-Title $q.title $d.name)) { $c2 = [pscustomobject]@{ name=$d.name; price=$null; here=$q } }
+      else { Open-Newest; $q = Get-State; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
+      if (!$c2 -or (Buy-Item $c2 $true) -ne 'bought') { break } }
+    'bought' } finally { $script:buying = $false }
+}
+# Jump on schedule while you're away. If you're busy on the PC, wait, but never past 15 minutes (Roblox kicks at about 20).
+function Test-JumpDue([double]$minutes, [bool]$idle, [double]$every) {
+  if ($every -le 0) { return $false }
+  $every = [Math]::Min([Math]::Max($every, 1), 15)
+  ($minutes -ge $every -and $idle) -or $minutes -ge 15
+}
+function Invoke-Jump {
+  Test-Stop; $h = Get-GameWindow; if (!$h) { return $false }
+  $before = [TR.Win]::GetForegroundWindow()
+  if (!(Set-Front $h)) { Say "Couldn't bring Roblox to the front to jump. Trying again in a minute." Yellow; return $false }
+  [TR.Win]::Space(); $script:mine = [TR.Win]::LastInput()
+  if ($before -ne [IntPtr]::Zero -and $before -ne $h) { Pause-Ms 150; [void][TR.Win]::SetForegroundWindow($before) }
+  Say 'Jumped to stay connected.'; $true
+}
+# Is there really a new post? Windows reads the same post's words in a different order, or misses some, from one look to the next.
+# So only a new time, or at least two words never seen before, counts, and only when two looks in a row agree.
+$script:postTimes = $null; $script:postWords = @{}; $script:postMaybe = $false; $script:postBlank = $true
+function Test-NewPost([string]$p) {
+  if (!$p) { return $false }
+  $time, $text = $p -split '\|', 2; $words = @($text -split ' ' | Where-Object { $_ })
+  $first = $null -eq $script:postTimes; if ($first) { $script:postTimes = @{} }
+  $fresh = @($words | Where-Object { !$script:postWords[$_] -and !@([TR.Names]::FindNear($script:postWords.Keys, $_)).Count })
+  # The time just became unreadable: older posts get read along with the last one, so learn those words without an alert.
+  $blank = $time -eq 'time not shown'; $mixed = $blank -and !$script:postBlank; $script:postBlank = $blank
+  $new = !$first -and !$mixed -and ((!$script:postTimes[$time] -and $time -ne 'time not shown') -or $fresh.Count -ge 2)
+  if ($new -and !$script:postMaybe) { $script:postMaybe = $true; return $false }
+  $script:postMaybe = $false; if ($time -ne 'time not shown') { $script:postTimes[$time] = 1 }; foreach ($x in $words) { $script:postWords[$x] = 1 }
+  $new
+}
+function Get-LastPost {
+  Step 'finding Discord'; $h = Get-DiscordWindow; Step 'copying Discord'; if (!$h -or [TR.Win]::IsIconic($h)) { return $null }
+  $b = [TR.Win]::Capture($h); if (!$b) { return $null }
+  try { $w = @(Read-Words $b (New-Object System.Drawing.Rectangle ([int]($b.Width*.3)), ([int]($b.Height*.08)), ([int]($b.Width*.7)), ([int]($b.Height*.9))) 1.5)
+    # The chat is its own column, so a time like "10:08 AM" on the lowest line is the newest post.
+    $t = $w | Where-Object { $_.t -match '^\d{1,2}[:.]\d\d$' } | Sort-Object y | Select-Object -Last 1
+    # Also fingerprint the words under that time: follow-up messages are grouped there without a time of their own.
+    # If the time has scrolled off the top, the words alone still show when something new is posted.
+    $from = if ($t) { $t.y + $t.h } else { 0 }; $label = if ($t) { $t.t -replace '\.', ':' } else { 'time not shown' }
+    if ($w) { $c = $w | Where-Object { $_.y -gt $from -and $_.x -gt $b.Width * .4 -and $_.x -lt $b.Width * .7 -and $_.y -lt $b.Height * .925 -and $_.t -ne 'NEW' -and ($_.t -replace '[^A-Za-z]','').Length -ge 3 }
+      # Scrolled up to old messages: nothing here says anything about new ones.
+      if ((($w | ForEach-Object t) -join ' ') -match 'viewing older messages|Jump To Present') { return $null }
+      $label + '|' + ((@($c | ForEach-Object { Get-Key $_.t } | Where-Object { @($_.ToCharArray() | Select-Object -Unique).Count -ge 3 }) | Sort-Object -Unique) -join ' ') } } finally { $b.Dispose() }
+}
+

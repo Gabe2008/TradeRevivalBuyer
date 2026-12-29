@@ -1,0 +1,11 @@
+# Made while running: logs, pictures, and what each PC has learned
+*.csv
+*.jpg
+*.png
+*.zip
+*.txt
+!Read me first.txt
+alive.txt
+known.json
+bet-offer.json
+drop-problems/

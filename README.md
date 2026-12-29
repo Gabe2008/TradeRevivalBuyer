@@ -1,0 +1,37 @@
+# Trade Revival Buyer
+
+A Windows helper for the Roblox game Trade Revival. It reads the screen and uses the mouse and keyboard, and doesn't modify the game. In-game credits only.
+
+**Same download for desktop and laptop:** it adjusts to the screen by itself.
+
+## Install
+
+1. Open **Releases**, download `TradeRevivalBuyer.zip`, then right-click it > **Extract All**.
+2. Install Roblox from roblox.com (not the Microsoft Store version) and the Discord app.
+3. Open Discord on #item-drops, and Trade Revival maximized with the blue menu and News Feed showing.
+4. Run `0 Check this PC`, then `1 Rehearse` once (buys nothing), then `2 Start`.
+
+Needs Windows 10 or 11. Run it on **one PC at a time**: Roblox disconnects an account that joins twice.
+
+## What it does
+
+- Buys new drops from the News Feed, the catalog and Discord announcements. Never sold-out or old items.
+- Buys resale listings well below their usual price, and a few rising items, within daily limits.
+- Jumps so you aren't kicked for idling, rejoins after disconnects, waits out server resets.
+- Tracks fights. **F6** bets on a random fighter, **F7** on the best guess. It never bets without a key press.
+- **F8** stops everything. It has no code to sell or trade.
+
+## Spending limits (`settings.json`)
+
+| Setting | Meaning |
+|---|---|
+| `DropSpendRare` | Most to spend on a rare drop |
+| `DropSpend` | Most to spend on any other drop (less when many copies were made) |
+| `DropLowStock` | This many copies or fewer counts as rare |
+| `DropBigPrice` | Above this price it buys 2 if rare, otherwise 1 |
+| `SaveForRareDrops` | Resale buys and investments never take you below this |
+| `PracticeMode` | `true` = only says what it would buy |
+
+## Updating
+
+Download the newest zip and extract it to a new folder. To keep what a PC has learned, copy its `.csv` files and `ratings.txt` into the new folder, and `settings.json` too if you changed it.

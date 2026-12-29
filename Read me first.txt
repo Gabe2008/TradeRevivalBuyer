@@ -1,0 +1,24 @@
+TRADE REVIVAL BUYER - setting it up on another PC
+
+1. Right-click the zip > Extract All. Put the folder anywhere, like your Desktop.
+   (It won't work if you run it from inside the zip.)
+2. Install Roblox from roblox.com (not the Microsoft Store version) and the Discord app.
+3. Open Discord on the Trade Revival #item-drops channel. Leave the window open, not minimized.
+   It's fine if the game covers it.
+4. Open Trade Revival, maximize the game, and open the blue menu and the News Feed.
+5. Double-click "0 Check this PC". It lists anything that still needs fixing.
+6. Double-click "1 Rehearse" once. It types into a real buy box and presses Cancel. It buys nothing.
+7. Double-click "2 Start". Press F8 to stop.
+
+If Windows shows a blue "Windows protected your PC" box: More info > Run anyway.
+
+GOOD TO KNOW
+- Run it on ONE PC at a time. Roblox disconnects you if the same account joins twice,
+  and both copies would keep kicking each other out.
+- Laptop: keep it plugged in with the lid open. Closing the lid puts it to sleep and stops the bot.
+  The bot keeps the screen awake by itself while it runs.
+- Don't use the laptop for other things while it runs. It needs the mouse to buy.
+- Lower the game's graphics if the laptop is slow. That also makes buying faster.
+- F6 bets on a random fighter, F7 bets on the best guess, F8 stops everything.
+- Fight records and prices learned so far are included. After that, each PC learns on its own.
+- Spending limits are in settings.json (open it with Notepad).
