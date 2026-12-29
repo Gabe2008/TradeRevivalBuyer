@@ -5,6 +5,7 @@ $cfg = Get-Content "$PSScriptRoot\settings.json" -Raw | ConvertFrom-Json
 $script:sayFile = "$PSScriptRoot\log.txt"; $script:mine = 0
 function Say($m, $color = 'Gray') { $l = "$(Get-Date -Format 'HH:mm:ss')  $m"; Write-Host $l -ForegroundColor $color; try { Add-Content $script:sayFile $l -Encoding UTF8 } catch { } }
 . "$PSScriptRoot\session.ps1"; . "$PSScriptRoot\rejoin.ps1"; . "$PSScriptRoot\actions.ps1"; . "$PSScriptRoot\snipe.ps1"; . "$PSScriptRoot\swords.ps1"; . "$PSScriptRoot\fights.ps1"; . "$PSScriptRoot\bets.ps1"
+if (!$Away) { [void][TR.Win]::GetAsyncKeyState(0x77) }; foreach ($k in 0x75, 0x76) { [void][TR.Win]::GetAsyncKeyState($k) }   # forget keys pressed before this started
 if (!$WatchOnlySeconds) { try { Move-ToSecondMonitor } catch { } }
 Start-Session
 

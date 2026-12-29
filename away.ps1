@@ -6,6 +6,7 @@ $in = [TRA.Con]::GetStdHandle(-10); [uint32]$m = 0   # a click in this window wo
 if ([TRA.Con]::GetConsoleMode($in, [ref]$m)) { [void][TRA.Con]::SetConsoleMode($in, ($m -band 0xFFFFFFBF) -bor 0x80) }
 function Note($t, $color = 'Cyan') { $l = "$(Get-Date -Format 'MM-dd HH:mm:ss')  $t"; Write-Host $l -ForegroundColor $color; try { Add-Content $LogFile $l -Encoding UTF8 } catch { } }
 function Wait-Sec([int]$s) { $w = [Diagnostics.Stopwatch]::StartNew(); while ($w.Elapsed.TotalSeconds -lt $s) { if ([TRA.Con]::GetAsyncKeyState(0x77) -ne 0) { Note 'F8 pressed, stopped.' Yellow; exit 88 }; Start-Sleep -Milliseconds 40 } }
+[void][TRA.Con]::GetAsyncKeyState(0x77)   # forget an F8 from before this started, or it would stop right away
 Note 'STARTED. It rejoins by itself and restarts if it breaks. F6/F7 still place bets. F8 stops everything.'
 $until = try { [datetime](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction Stop).PauseUpdatesExpiryTime } catch { $null }
 if (!$until -or $until -lt (Get-Date).AddDays(3)) { Note "Leaving it on for days? Pause Windows updates first, because an update restart would stop the bot." Gray }
