@@ -59,11 +59,24 @@ function Read-Area([System.Drawing.Bitmap]$b) {
   if ($null -eq $g.balance) { $a2 = @(& $strip $(if ($zoom -lt 1.3) { 1.3 } else { $zoom * 1.2 })); if ($a2.Count) { $all = $a2 } }
   $all
 }
+# A confirm box is open: read its text again up close, since small text is easily misread. Tries a few sizes until it makes sense.
+function Read-BoxClose([System.Drawing.Bitmap]$b, $words) {
+  $g = Read-Game $words; if (!$script:boxWant -or !$g -or !$g.boxOpen) { return $words }
+  $w = $script:boxWant; $good = { param($d) $d -and (!$w -or ($d.name -eq $w.name -and (!$w.price -or ($d.qty -eq $w.n -and $d.price -eq $w.n * $w.price)))) }
+  if ($w -and (& $good $g.dialog)) { return $words }
+  $t = $words | Where-Object { $a = $_; $_.t -eq 'Confirm' -and ($words | Where-Object { $_.t -eq 'Purchase' -and [Math]::Abs($_.y - $a.y) -lt $g.u * .01 }) } | Select-Object -First 1; if (!$t) { return $words }
+  $y0 = [int]($t.y + $g.u * .02); $r = [System.Drawing.Rectangle]::Intersect((New-Object System.Drawing.Rectangle ([int]($t.x - $g.u * .012)), $y0, ([int]($g.u * .375)), ([Math]::Max(20, [int]($g.confirm.y - $g.u * .015 - $y0)))), (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height))
+  if ($r.Width -lt 30 -or $r.Height -lt 10) { return $words }
+  $rest = @($words | Where-Object { !($_.x -ge $r.Left - 2 -and $_.x -lt $r.Right -and $_.y -ge $r.Top - 2 -and $_.y -lt $r.Bottom) }); $best = $words
+  foreach ($k in 3900, 3000, 2300, 5200) { $z = [Math]::Min(8, [Math]::Max(1, $k / $g.u)); $n = @(Read-Words $b $r $z); foreach ($q in $n) { $q.line += 2000 }
+    $try = $rest + $n; $d = (Read-Game $try).dialog; if ($d) { $best = $try }; if (& $good $d) { return $try } }
+  $best
+}
 function Get-Words([bool]$sort = $false) {
   Test-Stop; $h = Get-GameWindow; if (!$h -or [TR.Win]::IsIconic($h)) { return $null }
   Step 'copying the game picture'; $runs = $script:betRuns; $b = [TR.Win]::Capture($h); Step 'game picture copied'; if (!$b) { return $null }
   try {
-    $r = @{ words = @(Read-Area $b); w = $b.Width; h = $b.Height; newestOn = $true }
+    $r = @{ words = @(Read-BoxClose $b @(Read-Area $b)); w = $b.Width; h = $b.Height; newestOn = $true }
     if ($sort) { $g = Read-Game $r.words; if ($g -and $g.newest) { $r.newestOn = Test-NewestOn $b $g; $r.barTop = Test-BarTop $b $g } }
     if ($script:watchNews -and !$script:buying -and $script:online) { Find-NewsDrop $b }
     if ($script:betRuns -eq $runs) { return $r } } finally { $b.Dispose() }
@@ -193,6 +206,12 @@ function Save-DropShot([string]$name) {
 $script:gotCopies = @{}; $script:dropBudget = @{}; $script:boxPrice = @{}
 $script:boxOnly = @{}   # drops whose price was read wrong somewhere: only the confirm box counts for those (0 = its price isn't known yet)
 $script:blindOk = @{}   # drops where buying 1 without knowing your credits worked
+# An unreadable box still has to show this item's name somewhere, before 1 copy is bought.
+function Test-BoxIs($s, [string]$name) {
+  if ($s.boxOne) { return (Test-Same $s.boxOne $name) -or (Test-Near $s.boxOne $name) }
+  $all = Get-Key $s.boxText; $words = @($name -split '\s+' | ForEach-Object { Get-Key $_ } | Where-Object { $_.Length -ge 3 }); if (!$words.Count) { $words = @(Get-Key $name) }
+  $have = @($s.boxText -split '\s+' | ForEach-Object { Get-Key $_ }); @($words | Where-Object { $x = $_; $all.Contains($x) -or ($have | Where-Object { Test-Near $_ $x }) }).Count -ge [Math]::Ceiling($words.Count / 2)
+}
 # Can't afford a drop? Only believe that when a second look at your credits says the same.
 function Get-DropSkip($price, $s, $cfg) {
   if (!$price -or $null -eq $s.balance) { return }
@@ -231,7 +250,8 @@ function Open-Card($card) {
 }
 function Test-Loaded($q) { $null -ne $q.pageLeft -and $q.limitRead }
 # Opens the item, checks it, and only confirms if the game's own box shows the same item, quantity and total.
-function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
+function Buy-Item($card, [bool]$real, [bool]$justOne = $false) { try { Buy-Now $card $real $justOne } finally { $script:boxWant = $null } }
+function Buy-Now($card, [bool]$real, [bool]$justOne) {
   $clock = [Diagnostics.Stopwatch]::StartNew(); $tPage = 0; $tBox = 0
   $s = if ($card.here) { $card.here } else { Open-Card $card }
   if (!$s) { Say "Couldn't open $($card.name)$(if ($card.feed) { ' from the News Feed, trying the catalog' })." Yellow; return 'failed' }
@@ -272,12 +292,16 @@ function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
   foreach ($n in $(if (!$page.qtyBox) { ,1 } elseif ($most -eq 1) { 1, 1 } else { $most, $most, 1 })) { $try++
     # The box already says 1, so there's nothing to type for a single copy.
     if ($page.qtyBox -and ($n -gt 1 -or $try -gt 1) -and !(Set-Quantity $page.qtyBox $n $true $(if ($try -gt 1) { 700 } else { 180 }))) { return 'failed' }
-    if (!(Click-Word $page.buy)) { return 'failed' }
-    $s = Wait-State { param($q) $q.dialog -and $q.confirm -and $q.cancel } $(if ($n -eq 1) { 3000 } else { 6000 })
+    $script:boxWant = @{ n=$n; name=$full; price=$expect }; if (!(Click-Word $page.buy)) { return 'failed' }
+    $script:openSince = $null   # an open box that stays unreadable isn't worth 6 seconds
+    $s = Wait-State { param($q) if ($q.boxOpen -and !$q.dialog) { if (!$script:openSince) { $script:openSince = Get-Date } }; ($q.dialog -and $q.confirm -and $q.cancel) -or ($script:openSince -and $q.boxOpen -and ((Get-Date) - $script:openSince).TotalMilliseconds -gt 900) } $(if ($try -eq 1) { 2000 } else { 6000 })
+    if ($s -and !$s.dialog -and $n -gt 1) { Say "The confirm box is open, but I can't read it. Trying again." Yellow; Save-DropShot "box $full"; [void](Click-Word $s.cancel); Pause-Ms 300; continue }
     # One copy, and the box is there but its price can't be read: the name is enough.
-    if (!$s -and $n -eq 1) { $s = Wait-State { param($q) ($q.dialog -or $q.boxOne) -and $q.confirm -and $q.cancel } 3000
-      if ($s -and !$s.dialog) { if (!(Test-Same $s.boxOne $full)) { Say "The box says $($s.boxOne), expected $full. Cancelling." Red; [void](Click-Word $s.cancel); return 'failed' }; Say "Can't read the price in the box, buying 1 anyway." Yellow; $sum = $expect; $ok = $true; break } }
-    if (!$s) { Say 'The confirm box did not show up in time. Closing anything left open and trying again.' Red; Close-Popup; return 'failed' }
+    if ($s -and !$s.dialog) {
+      if ($s -and !$s.dialog) { if (!(Test-BoxIs $s $full)) { Say "The box says '$($s.boxText)', expected $full. Cancelling." Red; [void](Click-Word $s.cancel); return 'failed' }; Say "Can't read the price in the box, buying 1 anyway." Yellow; $sum = $expect; $ok = $true; break } }
+    if (!$s) { Say 'The confirm box did not show up in time.' Red; Save-DropShot "nobox $full"; Close-Popup
+      # Still on the item: press Buy again right here, typing slower, instead of going back to the catalog.
+      $q = if ($try -lt 3) { Get-State }; if ($q -and $q.buy -and $q.title -and (Test-Title $q.title $card.name)) { $page.buy = $q.buy; if ($q.qtyBox) { $page.qtyBox = $q.qtyBox }; continue }; return 'failed' }
     $d = $s.dialog
     if (!$expect -and $d.qty -ge 1 -and $d.price -gt 0) { $expect = [long]($d.price / $d.qty); $script:boxPrice[$bk] = $expect; if ((Test-Same $d.name $full) -and $script:boxOnly.ContainsKey($bk)) { $script:boxOnly[$bk] = $expect }; $why = Get-Skip $expect $page.balance $cfg; if ($why) { Say "Skipped $($card.name): $why" Yellow; [void](Click-Word $s.cancel); return 'skipped' }; $most = if ($first) { 1 } else { Get-Most $expect $page $cfg $full }
       if ($most -lt 1) { Say "Skipped $($card.name): saving for rare drops." Yellow; [void](Click-Word $s.cancel); return 'skipped' } }

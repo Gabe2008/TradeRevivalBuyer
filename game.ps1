@@ -13,6 +13,22 @@ function Join-Words($ws) {
   $rows -join ' '
 }
 
+# Small text gets misread: "10x" as "IOX", "50x" as "SOX", "for 5000" as "SCOO". Only used where a number has to be.
+function ConvertTo-Digits([string]$t) { $n = $t -creplace '[OoCQD]','0' -creplace '[lI|i!]','1' -creplace '[Ss]','5' -creplace '[Zz]','2' -creplace 'B','8' -replace '[^\d]',''; if ($n -and $n.Length -le 12) { [long]$n } }
+# How different two names may be when everything else about the box already fits: 1 letter in 3.
+function Test-Near([string]$a, [string]$b) { $a = Get-Key $a; $b = Get-Key $b; if (!$a -or !$b) { return $false }
+  $row = 0..$b.Length; for ($i = 1; $i -le $a.Length; $i++) { $last = $row[0]; $row[0] = $i; for ($j = 1; $j -le $b.Length; $j++) { $c = [Math]::Min([Math]::Min($row[$j], $row[$j - 1]) + 1, $last + [int]($a[$i - 1] -ne $b[$j - 1])); $last = $row[$j]; $row[$j] = $c } }
+  $row[$b.Length] -le [Math]::Max($a.Length, $b.Length) / 3 }
+# "Buy 10x Robot Beanie for 5000 Credits?" -> amount, name and total. BoxWant is what the bot is trying to buy (amount, name, price each).
+$script:boxWant = $null
+function Read-BoxText([string]$text) {
+  $m = [regex]::Match($text, '\b\w?[uv]y\s+(?:(?<q>[\dlI|iOoCSsZzBQD ,]{1,6}?)\s?[xX\u00D7]\s+)?(?<n>.+?)\s+(?:for\s+)?(?<p>[\dOoCQDSslI|ZzB][\dOoCQDSslI|ZzB,. ]*?)\s*C[rn]\w+'); if (!$m.Success) { return }
+  $qty = ConvertTo-Digits $m.Groups['q'].Value; $sum = ConvertTo-Digits $m.Groups['p'].Value; $name = $m.Groups['n'].Value; $w = $script:boxWant
+  if ($w -and (Test-Near ($name -replace '^\S{1,4}[xX]\s+','' -replace '\s+f\w{1,2}$','') $w.name)) { $name = $w.name
+    # The total says how many: 5000 for something that costs 500 is 10 copies.
+    if ($w.price -and $sum -and $sum % $w.price -eq 0) { $q = $sum / $w.price; if ($q -ge 1 -and $q -le $w.n -and (!$qty -or $q -eq $w.n)) { $qty = $q } } }
+  if ($qty -and $sum) { [pscustomobject]@{ qty=[int]$qty; name=$name; price=$sum } }
+}
 # Reads the whole Trade Revival panel. Sizes are all relative to the blue menu bar, so any resolution works.
 function Read-Game($words) {
   $words = @($words); $home1 = $null; $set = $null
@@ -32,7 +48,7 @@ function Read-Game($words) {
   if (!$home1) { return $null }
   $u = $set.x - $home1.x; $hy = $home1.y; $hx = $home1.x
   $s = [pscustomobject]@{ u=$u; balance=$null; navCatalog=$null; newest=$null; cards=@(); buy=$null; back=$null
-    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne='' }
+    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne=''; boxOpen=$false }
   $next = $words | Where-Object { $_.t -eq 'Next' -and $_.y -lt $hy } | Select-Object -First 1
   if ($next) { $b = $words | Where-Object { $_.x -lt $next.x -and $next.x - $_.x -lt $u * .16 -and [Math]::Abs($_.y - $next.y) -lt $_.h -and $_.t -match '^[\d,.]+$' } | Sort-Object x | Select-Object -Last 1
     if ($b) { $s.balance = ConvertTo-Number $b.t } }
@@ -52,10 +68,12 @@ function Read-Game($words) {
     $cb = if ($ct) { $words | Where-Object { $_.t -eq 'Confirm' -and $_.y - $ct.y -gt $u * .06 -and [Math]::Abs($_.x - $ct.x) -lt $u * .2 } | Sort-Object y | Select-Object -First 1 }
     if ($cb) { $s.boxText = Join-Words ($words | Where-Object { $_.y -gt $ct.y + $u * .02 -and $_.y -lt $cb.y - $u * .015 -and $_.x -gt $ct.x - $u * .012 -and $_.x + $_.w -lt $ct.x + $u * .365 }) }
     if ($s.boxText -match 'Buy ([\dlI|O,]+)\s?x (.+?) for ([\d,.]+) Credits') { $s.dialog = [pscustomobject]@{ qty=[int](($Matches[1] -replace '[lI|]','1' -replace 'O','0') -replace ',',''); name=$Matches[2]; price=ConvertTo-Number $Matches[3] } }
-    elseif ($s.boxText -match 'Buy [1lI|]\s?x (.+?) for\b') { $s.boxOne = $Matches[1] }   # one copy, but the price isn't readable
+    else { $s.dialog = Read-BoxText $s.boxText }
+    if ($s.dialog -and $script:boxWant) { $d2 = Read-BoxText $s.boxText; if ($d2 -and $d2.name -eq $script:boxWant.name) { $s.dialog = $d2 } }
+    if (!$s.dialog -and $s.boxText -match '\w?uy [1lI|]\s?x (.+?) for\b') { $s.boxOne = $Matches[1] }   # one copy, but the price isn't readable
     # Two "Confirm" words: the box title and, below it, the button.
     $cs = @($words | Where-Object t -eq 'Confirm' | Sort-Object y)
-    if ($cs.Count -ge 2 -and $cs[-1].y - $cs[0].y -gt $u * .06) { $s.confirm = $cs[-1] }
+    if ($cs.Count -ge 2 -and $cs[-1].y - $cs[0].y -gt $u * .06) { $s.confirm = $cs[-1]; $s.boxOpen = $true }
     $s.cancel = $words | Where-Object t -eq 'Cancel' | Select-Object -First 1
     if (!$s.cancel -and $s.confirm) { $s.cancel = [pscustomobject]@{ t='Cancel'; x=$s.confirm.x + $u * .154; y=$s.confirm.y; w=$s.confirm.w; h=$s.confirm.h } }
   }
@@ -68,8 +86,10 @@ function Read-Game($words) {
     # Rebuild the page text by position: Windows sometimes splits one line into separate pieces.
     $under = $words | Where-Object { $_.y -gt $hy + $u * .05 }
     $all = (Join-Words ($under | Where-Object { $_.x -gt $hx + $u * .17 -and $_.x -lt $hx + $u * .69 })) + ' ' + (Join-Words ($under | Where-Object { $_.x -ge $hx + $u * .69 }))
-    $s.resaleClosed = $all -match 'Resale opens when this item sells out'; $s.soldOut = !$s.resaleClosed -and $all -match '\bSold out\b|\bResellers\b'
+    $s.resaleClosed = $all -match 'Resale opens when this item sells out'; 
     if ($all -match 'Limited.{0,8}?([\d,.]+) of ([\d,.]+) remaining') { $s.pageLeft = ConvertTo-Number $Matches[1]; $s.pageTotal = ConvertTo-Number $Matches[2] }
+    # Right after opening, the page can still show the previous item's resellers. "3 of 19 remaining" with a Buy Now button counts more than that.
+    $s.soldOut = !$s.resaleClosed -and ($all -match '\bSold out\b' -or (!$s.pageLeft -and $all -match '\bResellers\b'))
     # "You can buy 34 more (limit 35 per player)". If a limit is shown but unreadable, play safe with 1.
     if ($all -match 'You can buy ([\d,.]+) more') { $s.canBuy = ConvertTo-Number $Matches[1]; $s.limitRead = $true } elseif ($all -match 'You can buy|per player') { $s.canBuy = 1 }
     $q = $words | Where-Object { $_.t -match '^Qty' -and [Math]::Abs($_.y - $buy.y) -lt $u * .02 } | Select-Object -First 1
