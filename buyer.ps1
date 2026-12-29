@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $cfg = Get-Content "$PSScriptRoot\settings.json" -Raw | ConvertFrom-Json
 $script:sayFile = "$PSScriptRoot\log.txt"; $script:mine = 0
 function Say($m, $color = 'Gray') { $l = "$(Get-Date -Format 'HH:mm:ss')  $m"; Write-Host $l -ForegroundColor $color; try { Add-Content $script:sayFile $l -Encoding UTF8 } catch { } }
-. "$PSScriptRoot\session.ps1"; . "$PSScriptRoot\rejoin.ps1"; . "$PSScriptRoot\actions.ps1"; . "$PSScriptRoot\snipe.ps1"; . "$PSScriptRoot\fights.ps1"; . "$PSScriptRoot\bets.ps1"
+. "$PSScriptRoot\session.ps1"; . "$PSScriptRoot\rejoin.ps1"; . "$PSScriptRoot\actions.ps1"; . "$PSScriptRoot\snipe.ps1"; . "$PSScriptRoot\swords.ps1"; . "$PSScriptRoot\fights.ps1"; . "$PSScriptRoot\bets.ps1"
 if (!$WatchOnlySeconds) { try { Move-ToSecondMonitor } catch { } }
 Start-Session
 
@@ -34,13 +34,13 @@ if ($cfg.TrackFights) { Start-Process powershell.exe -NoNewWindow -ArgumentList 
 $script:betsOn = !$WatchOnlySeconds -and $cfg.TrackFights; if ($script:betsOn) { $script:whileReading = { Test-BetKey } }
 $known = @(); $front = @(); $handled = @(); $pending = @{}; $told = @{}; $post = $null; $postTry = $null; $fastUntil = Get-Date; $warmUntil = Get-Date; $saved = ''
 $mem = "$PSScriptRoot\known.json"   # restarted within 10 minutes: remember what was already there, so a drop in between still counts as new
-if ((Test-Path $mem) -and (Get-Item $mem).LastWriteTime -gt (Get-Date).AddMinutes($(if ($Away) { -360 } else { -10 }))) { try { $m = Get-Content $mem -Raw -Encoding UTF8 | ConvertFrom-Json; $known = @($m.known); $front = @($m.front); $handled = @($m.handled | Where-Object { $_ }); Say "Picking up where it left off ($($known.Count) items already known)." } catch { $known = @(); $front = @() } }
+if ((Test-Path $mem) -and (Get-Item $mem).LastWriteTime -gt (Get-Date).AddMinutes($(if ($Away) { -360 } else { -10 }))) { try { $m = Get-Content $mem -Raw -Encoding UTF8 | ConvertFrom-Json; $known = @($m.known); $front = @($m.front); $handled = @($m.handled | Where-Object { $_ }); $script:swKnown = @($m.swords | Where-Object { $_ }); $script:swFront = @($m.swordFront | Where-Object { $_ }); Say "Picking up where it left off ($($known.Count) items already known)." } catch { $known = @(); $front = @() } }
 $script:watchNews = !$WatchOnlySeconds; $scanAt = Get-Date; $topAt = [datetime]::MinValue; $lastRefresh = Get-Date; $blind = 0; $noDiscord = $false; $start = Get-Date; $lastJump = Get-Date
 while ($true) {
   Test-Stop
   if ($WatchOnlySeconds -and ((Get-Date) - $start).TotalSeconds -gt $WatchOnlySeconds) { Say 'Watch test finished.'; break }
   if (!$script:online) {
-    if (Wait-Back) { Say 'Back in the game. Opening the catalog and looking for new items.' Cyan; $fastUntil = (Get-Date).AddMinutes(3); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue; $pending = @{}; $told = @{}; $blind = 0; $lastJump = Get-Date; $allNewAt = $null; $listAt = Get-Date; Reset-Rejoin; $script:noticeAt = $null }
+    if (Wait-Back) { Say 'Back in the game. Opening the catalog and looking for new items.' Cyan; $fastUntil = (Get-Date).AddMinutes(3); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue; $pending = @{}; $told = @{}; $blind = 0; $lastJump = Get-Date; $allNewAt = $null; $listAt = Get-Date; Reset-Rejoin; $script:noticeAt = $null; $script:tabNow = '' }
     else { $gone = ((Get-Date) - $script:offAt).TotalMinutes
       if ($Away) { Step-Rejoin; Pause-Ms 800; continue }
       if ($gone -gt 15) { Stop-Program "Couldn't get back into the game for 15 minutes." }
@@ -56,7 +56,7 @@ while ($true) {
   else { if ($noDiscord) { Say 'Discord is visible again.'; $noDiscord = $false }
     $isNew = Test-NewPost $p
     if (!$post) { $post = $p; Say "Latest Discord post: $(($p -split '\|')[0])" }
-    elseif ($isNew -or $script:postHit) { $script:postHit = $false; Say "New message in #item-drops ($(($p -split '\|')[0])). Checking the catalog fast." Cyan; $post = $p; $fastUntil = (Get-Date).AddSeconds(90); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue } }
+    elseif ($isNew -or $script:postHit) { $script:postHit = $false; Say "New message in #item-drops ($(($p -split '\|')[0])). Checking the catalog fast." Cyan; $post = $p; $script:swordAt = (Get-Date).AddSeconds(-7); $fastUntil = (Get-Date).AddSeconds(90); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue } }
 
   $fast = (Get-Date) -lt $fastUntil; $warm = (Get-Date) -lt $warmUntil; $every = if ($fast) { 3 } elseif ($warm) { 10 } else { [Math]::Max(4, $cfg.RefreshSeconds) }
   $idle = [TR.Win]::LastInput() -eq $script:mine -or [TR.Win]::IdleSeconds() -gt 20
@@ -75,12 +75,12 @@ while ($true) {
   # The News Feed announced something new: open it straight from there, without waiting for the catalog.
   if ($script:feedDrop) { $f = $script:feedDrop; $script:feedDrop = $null; $k = Get-Key $f.name; $script:newsTried[$k] = $f.name
     Say "NEW DROP (News Feed): $($f.name), $(if ($f.price) { $f.price } else { 'unknown' }) credits" Green
-    $why = if ($f.price) { Get-Skip $f.price $s.balance $cfg }; $r = 'skipped'
+    $why = Get-DropSkip $f.price $s $cfg; $r = 'skipped'   # credits not read just now: never a reason to skip a drop
     if ($why) { Say "Skipped: $why" Yellow }
     elseif ($cfg.PracticeMode) { Say "PRACTICE: would have tried to buy $($f.name)." Cyan }
     else { if ($f.price) { $script:boxPrice[$k] = $f.price }; $r = Buy-Drop ([pscustomobject]@{ name=$f.name; price=$null; feed=$true }) $false; $fastUntil = (Get-Date).AddSeconds(60) }
     [Console]::Beep(900, 200); $pending = @{}
-    if ($r -in 'failed', 'nosale') { $pending[$k] = 1 } else { $known = @($f.name) + $known; $handled = @($f.name) + $handled }
+    if ($r -in 'failed', 'nosale') { $pending[$k] = 1; $script:swordAt = [datetime]::MinValue } else { $known = @($f.name) + $known; $handled = @($f.name) + $handled }
     Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date; continue }
   # No item list for a while: something is in the way. Clear it, and in away mode reopen the game if that doesn't help.
   if (!$listAt -or !$idle -or $WatchOnlySeconds -or ($s.newestOn -and $s.cards.Count -ge 5)) { $listAt = Get-Date; $stuckAt = $null }
@@ -102,7 +102,7 @@ while ($true) {
       if (!$pending[$k]) { continue }   # must be read the same way twice in a row
       Say "NEW DROP: $($d.name), $(if ($d.price) { $d.price } else { 'unknown' }) credits, $($d.left) left" Green
       if ($d.odd) { Say "It has no stock count, so I'm leaving that one to you. Go look!" Magenta; [Console]::Beep(1500, 600); $known = @($d.name) + $known; $handled = @($d.name) + $handled; break }
-      $why = if ($d.price) { Get-Skip $d.price $s.balance $cfg }; $r = 'skipped'   # no price read here: the item page decides
+      $why = Get-DropSkip $d.price $s $cfg; $r = 'skipped'   # no price read here: the item page decides
       if ($why) { Say "Skipped: $why" Yellow }
       elseif ($cfg.PracticeMode -or $WatchOnlySeconds) { Say "PRACTICE: would have bought up to $(if ($d.price) { Get-Quantity $d.price $s.balance $cfg.KeepCredits $null $d.left } else { '?' })x $($d.name) at $($d.price) each (fewer if the item has a per-player limit)." Cyan }
       else { $r = Buy-Drop $d ($told["no|$k"] -ge 1); $fastUntil = (Get-Date).AddSeconds(60); [Console]::Beep(900, 200)
@@ -113,17 +113,22 @@ while ($true) {
       if ($r -notin 'failed', 'nosale' -or $told[$k] -ge $(if ($r -eq 'failed') { 10 } else { 3 })) { $known = @($d.name) + $known; $handled = @($d.name) + $handled }
       break }
     $pending = $now; Step 'updating the list'
+    # That's the sword list: go back to All Items, never learn it as the normal one.
+    if (@($s.cards | Where-Object { Test-In $_.name $script:swKnown }).Count -ge 3 -and !$WatchOnlySeconds) { $script:tabNow = ''; Open-Newest; $lastRefresh = Get-Date; continue }
     # Nothing on the page is familiar (it changed a lot while offline): the sold-out ones become the "old" list, and anything in stock above them is a drop.
     if ($s.cards.Count -ge 8 -and !($s.cards | Where-Object { Test-In $_.name $known })) { if (!$allNewAt) { $allNewAt = Get-Date }
       elseif (((Get-Date) - $allNewAt).TotalSeconds -gt 5) { $gone = @($s.cards | Where-Object { !$_.inStock } | ForEach-Object name); if ($gone.Count -lt 3) { $gone = @($s.cards | ForEach-Object name) }
         $known = $gone + $known; $front = @($gone | Select-Object -First 5) + $front; $allNewAt = $null; Say "The first page changed completely, so I learned it again. Sold out: $($gone -join ', ')" Cyan } }
     else { $allNewAt = $null }
     foreach ($n in @(Get-OldSoldOut $s.cards $known $handled (Get-Date))) { $known = @($n) + $known; $front = @($n) + $front }
-    $sig = "$($known.Count)|$($handled.Count)|$($front -join '|')"
-    if (!$WatchOnlySeconds -and ($sig -ne $saved -or (Get-Item $mem -ErrorAction SilentlyContinue).LastWriteTime -lt (Get-Date).AddMinutes(-1))) { @{ known=$known; front=$front; handled=$handled } | ConvertTo-Json | Set-Content $mem -Encoding UTF8; $saved = $sig }
+    $sig = "$($known.Count)|$($handled.Count)|$($front -join '|')|$($script:swKnown.Count)|$($script:swFront -join '|')"
+    if (!$WatchOnlySeconds -and ($sig -ne $saved -or (Get-Item $mem -ErrorAction SilentlyContinue).LastWriteTime -lt (Get-Date).AddMinutes(-1))) { @{ known=$known; front=$front; handled=$handled; swords=$script:swKnown; swordFront=$script:swFront } | ConvertTo-Json | Set-Content $mem -Encoding UTF8; $saved = $sig }
     foreach ($c in $s.cards) { if (!$c.inStock -and $c.price -and $c.rap -ge 100 -and $c.price -le $c.rap * $cfg.CheapAlertPercentOfRAP / 100) { $k = "cheap|$(Get-Key $c.name)|$($c.price)"
       if (!$told[$k]) { $told[$k] = 1; Say "CHEAP: $($c.name) is $($c.price), RAP $($c.rap). Take a look." Magenta; [Console]::Beep(1500, 400) } } }
   }
+  # Sword skins have their own tab: look there about once a minute, more often right after a Discord post.
+  if (!$WatchOnlySeconds -and $script:online -and $known -and $s.newest -and !$pending.Count -and ($fast -or $idle) -and ((Get-Date) - $script:swordAt).TotalSeconds -gt $(if ($fast) { 15 } elseif ($warm) { 25 } else { 60 })) {
+    Step-Swords $cfg; $lastRefresh = [datetime]::MinValue; $listAt = Get-Date; $pending = @{}; continue }
   # Drops come first: only look for cheap resales when no drop is being chased.
   if (!$WatchOnlySeconds -and !$fast -and $script:online -and $s.newest -and !$pending.Count -and (Find-Snipe $s $idle $cfg)) { Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date }
   # Every 10 minutes, look through the whole catalog for something worth owning (sooner after finding one).

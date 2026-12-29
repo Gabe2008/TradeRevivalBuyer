@@ -25,12 +25,38 @@ function Test-Stop {
   if ([TR.Win]::GetAsyncKeyState(0x77) -ne 0) { Say 'F8 pressed, stopped.' Yellow; exit 88 }
   Test-BetKey; Test-Session }
 function Pause-Ms($ms) { $e = [Environment]::TickCount + $ms; while ([Environment]::TickCount -lt $e) { Test-Stop; Start-Sleep -Milliseconds 40 } }
-# Reads the menu area. If busy scenery hides the menu bar from the reader, read just that strip again up close.
+# Where the menu is: it can be dragged, and it sits differently on other screens. Starts with the usual spot, then follows the menu.
+$script:menu = @{ size=''; box=$null; u=0; wideAt=[datetime]::MinValue }
+function Get-Usual($b) { New-Object System.Drawing.Rectangle ([int]($b.Width * .16)), 0, ([int]($b.Width * .62)), ([int]($b.Height * .78)) }
+function Get-Zoom($b) {
+  $u = $script:menu.u; if (!$u) { $u = $b.Width * .407 }
+  if ($u -ge 1300) { if ($script:quick) { 1 } else { 1.3 } } else { [Math]::Min(4, [Math]::Round(1950 / $u, 1)) }
+}
+# Puts the reading area around the whole menu. Says if that's a different area than before.
+function Set-MenuBox($b, $g) {
+  $m = $script:menu; $m.u = $g.u; $hx = $g.navCatalog.x - $g.u * .0835; $hy = $g.navCatalog.y; $r = if ($m.box) { $m.box } else { Get-Usual $b }
+  $x0 = [Math]::Max(0, [int]($hx - $g.u * .19)); $x1 = [Math]::Min($b.Width, [int]($hx + $g.u * 1.2)); $y1 = [Math]::Min($b.Height, [int]($hy + $g.u * .86))
+  if ($r.Left -le $x0 -and $r.Right -ge $x1 -and $r.Bottom -ge $y1) { return $false }
+  # A bit extra around it. The usual spot stays included, since Roblox shows its own messages there.
+  $n = New-Object System.Drawing.Rectangle ([Math]::Max(0, [int]($hx - $g.u * .24))), 0, ([int]($g.u * 1.53)), ([int]($hy + $g.u * .92))
+  $m.box = [System.Drawing.Rectangle]::Intersect([System.Drawing.Rectangle]::Union($n, (Get-Usual $b)), (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height)); $true
+}
 function Read-Area([System.Drawing.Bitmap]$b) {
-  $zoom = if ($b.Width -lt 1500) { 3.5 } elseif ($b.Width -lt 2400) { 2.5 } elseif ($script:quick) { 1 } else { 1.3 }; $x = [int]($b.Width*.16); $w = [int]($b.Width*.62)
-  $all = @(Read-Words $b (New-Object System.Drawing.Rectangle $x, 0, $w, ([int]($b.Height*.78))) $zoom)
-  if (!(Read-Game $all)) { $cut = [int]($b.Height*.16); $strip = @(Read-Words $b (New-Object System.Drawing.Rectangle $x, 0, $w, $cut) $zoom)
-    if (Read-Game $strip) { $all = $strip + @($all | Where-Object { $_.y -gt $cut } | ForEach-Object { $_.line += 1000; $_ }) } }
+  $m = $script:menu; $size = "$($b.Width)x$($b.Height)"; if ($m.size -ne $size) { $m.size = $size; $m.box = $null; $m.u = 0; $m.wideAt = [datetime]::MinValue; $script:newsBox = $null }
+  $r = if ($m.box) { $m.box } else { Get-Usual $b }; $zoom = Get-Zoom $b
+  $all = @(Read-Words $b $r $zoom); $g = Read-Game $all
+  $strip = { param($z) $cut = [int]($b.Height * .16); if ($g) { $cut = [Math]::Min($r.Bottom, [int]($g.navCatalog.y + $g.u * .05)) }
+    $s1 = @(Read-Words $b (New-Object System.Drawing.Rectangle $r.X, 0, $r.Width, $cut) $z); $g2 = Read-Game $s1
+    if ($g2 -and (!$g -or $null -ne $g2.balance)) { $s1; $all | Where-Object { $_.y -gt $cut } | ForEach-Object { $_.line += 1000; $_ } } }
+  # Busy scenery can hide the menu bar from the reader: read just that strip again up close.
+  if (!$g) { $a2 = @(& $strip $zoom); if ($a2.Count) { $all = $a2; $g = Read-Game $all } }
+  # Still nothing: look over the whole window now and then, in case the menu was moved.
+  if (!$g) { $m.box = $null
+    if (((Get-Date) - $m.wideAt).TotalSeconds -gt 3) { $m.wideAt = Get-Date; $a2 = @(Read-Words $b (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height) $(if ($b.Width -lt 2400) { 2 } else { 1 })); $g = Read-Game $a2
+      if (!$g) { return $all }; $all = $a2 } else { return $all } }
+  if (Set-MenuBox $b $g) { $r = $m.box; $zoom = Get-Zoom $b; $a2 = @(Read-Words $b $r $zoom); $g2 = Read-Game $a2; if ($g2) { $all = $a2; $g = $g2 } }
+  # Credits missed: read the top strip again, carefully.
+  if ($null -eq $g.balance) { $a2 = @(& $strip $(if ($zoom -lt 1.3) { 1.3 } else { $zoom * 1.2 })); if ($a2.Count) { $all = $a2 } }
   $all
 }
 function Get-Words([bool]$sort = $false) {
@@ -52,11 +78,19 @@ function Test-BarTop([System.Drawing.Bitmap]$bmp, $g) {
     $c = $bmp.GetPixel($x, $y); if ($c.R -gt 180 -and $c.R -lt 230 -and [Math]::Abs($c.R - $c.B) -lt 6) { $hit = $f; break } }
   if ($hit) { $hit -lt .181 }
 }
+# If your credits still can't be read, use the amount from the last few minutes. The game itself never lets you spend more than you have.
+$script:credits = $null; $script:creditsAt = [datetime]::MinValue
+function Set-Credits($g) {
+  $old = $false
+  if ($null -ne $g.balance) { $script:credits = $g.balance; $script:creditsAt = Get-Date } elseif ($null -ne $script:credits -and ((Get-Date) - $script:creditsAt).TotalMinutes -lt 10) { $g.balance = $script:credits; $old = $true }
+  elseif ($Away -and !$g.dialog -and ((Get-Date) - $script:creditsAt).TotalMinutes -gt 1 -and (!$script:credWarn -or ((Get-Date) - $script:credWarn).TotalMinutes -gt 30)) { $script:credWarn = Get-Date; Say "Can't read your credits. For new drops I'll try to buy 1 anyway. (Saved a picture in drop-problems.)" Yellow; Save-DropShot 'nocredits' }
+  $g | Add-Member balanceOld $old -Force
+}
 function Get-State([bool]$sort = $false) {
   $r = Get-Words $sort; if (!$r) { return $null }
   if (Test-DisconnectBox $r.words $r.w $r.h) { Set-Offline 'Roblox shows a Disconnected message.'; return $null }
   if ($Away) { Update-Notice $r.words $r.w $r.h }
-  Step 'understanding the page'; $g = Read-Game $r.words; Step 'page understood'; if ($g) { $g | Add-Member newestOn ($null -eq $r.newestOn -or $r.newestOn) -Force; $g | Add-Member barTop $r.barTop -Force }; $g
+  Step 'understanding the page'; $g = Read-Game $r.words; Step 'page understood'; if ($g) { $g | Add-Member newestOn ($null -eq $r.newestOn -or $r.newestOn) -Force; $g | Add-Member barTop $r.barTop -Force; Set-Credits $g }; $g
 }
 # While offline: press Reconnect if it's a restart, and wait for the Trade Revival menu. Returns $true once back in.
 function Wait-Back {
@@ -77,7 +111,7 @@ function Wait-Back {
 # Closes a leftover popup without ever pressing Confirm or Buy.
 function Close-Popup {
   $r = Get-Words; if (!$r) { return }
-  $x = $r.words | Where-Object { $_.t -match '^(OK|Okay|Close|Cancel)$' -and $_.y -gt $r.h * .4 -and $_.x -gt $r.w * .35 -and $_.x -lt $r.w * .65 } | Select-Object -Last 1
+  $x = $r.words | Where-Object { $_.t -match '^(OK|Okay|Close|Cancel)$' -and $_.y -gt $r.h * .4 -and $_.x -gt $r.w * .3 -and $_.x -lt $r.w * .75 } | Select-Object -Last 1
   if ($x) { [void](Click-Word $x); Pause-Ms 250 }
 }
 function Set-Front($h) {
@@ -123,9 +157,17 @@ function Move-ToTop($s) {
   for ($i = 0; $i -lt 5 -and $s -and $s.newest -and !(Test-AtTop $s); $i++) { Move-Grid $s 240 25; Pause-Ms 350; $s = Get-State $true }
   $s
 }
-# Refresh = close the catalog, open it again, and make sure it's sorted by Newest.
+# Which tab the catalog should show. The game remembers the last one (even one you clicked) and doesn't mark it, so it's clicked again unless nobody touched the PC since the last time.
+$script:tab = 'All Items'; $script:tabNow = ''; $script:tabInput = $null
+function Get-Quick([bool]$sort = $false) { $was = $script:quick; $script:quick = $true; try { Get-State $sort } finally { $script:quick = $was } }
+function Get-Tab($s, [string]$name) {
+  if (!$s.navCatalog -or !$s.u) { return }
+  [pscustomobject]@{ t=$name; x=$s.navCatalog.x - $s.u * .2; y=$s.navCatalog.y + $s.u * $(if ($name -eq 'Sword Skins') { .3815 } else { .17 }); w=$s.u * .044; h=$s.u * .0145 }
+}
+# Refresh = close the catalog, open it again, and make sure it's on the right tab and sorted by Newest.
 function Open-Newest {
-  $s = Get-State; if (!$s) { return }
+  $same = $script:tabNow -eq $script:tab -and $null -ne $script:mine -and [TR.Win]::LastInput() -eq $script:mine; $script:tabNow = ''
+  $s = Get-Quick; if (!$s) { return }
   # A box left open covers everything, so close it first (never with Confirm).
   if ($s.dialog -or $s.done -or $s.cancel) { if ($s.done -and $s.close) { [void](Click-Word $s.close) } elseif ($s.cancel) { [void](Click-Word $s.cancel) } else { Close-Popup }
     Pause-Ms 300; $s = Get-State; if (!$s -or $s.dialog -or $s.done -or $s.cancel) { return } }
@@ -134,8 +176,9 @@ function Open-Newest {
     $c = Wait-State { param($q) !$q.newest -and !$q.back } 1500
     if ($c) { $s = $c } }
   if (!$s.newest) { if (!$s.navCatalog -or !(Click-Word $s.navCatalog)) { return }; $s = Wait-State { param($q) $q.newest } }
+  if ($s -and $s.newest) { $t = Get-Tab $s $script:tab; if ($t -and !$same) { $same = Click-Word $t; Pause-Ms 200 } }
   # Click Newest and make sure it took: any other order would make old items look like new drops.
-  for ($i = 0; $i -lt 3 -and $s -and $s.newest; $i++) { [void](Click-Word $s.newest); Pause-Ms 350; $s = Get-State $true; if ($s -and $s.newestOn -ne $false) { break } }
+  for ($i = 0; $i -lt 3 -and $s -and $s.newest; $i++) { [void](Click-Word $s.newest); Pause-Ms 350; $s = Get-Quick $true; if ($s -and $s.newestOn -ne $false) { if ($same) { $script:tabNow = $script:tab }; break } }
   if ($s -and $s.newest) { [void](Move-ToTop $s) }
 }
 # The game itself still sells it: it says resale isn't open yet, or shows copies left without any sold-out sign.
@@ -148,6 +191,14 @@ function Save-DropShot([string]$name) {
 }
 # Copies to ask for: what credits, limit and stock allow, minus what the drop rule holds back.
 $script:gotCopies = @{}; $script:dropBudget = @{}; $script:boxPrice = @{}
+$script:boxOnly = @{}   # drops whose price was read wrong somewhere: only the confirm box counts for those (0 = its price isn't known yet)
+$script:blindOk = @{}   # drops where buying 1 without knowing your credits worked
+# Can't afford a drop? Only believe that when a second look at your credits says the same.
+function Get-DropSkip($price, $s, $cfg) {
+  if (!$price -or $null -eq $s.balance) { return }
+  $why = Get-Skip $price $s.balance $cfg; if (!$why) { return }
+  $q = Get-State; if (!$q -or $q.balance -ne $s.balance) { return }; $why
+}
 function Get-Most($price, $page, $cfg, [string]$name) {
   $n = Get-Quantity $price $page.balance $cfg.KeepCredits $page.canBuy $page.pageLeft; $cap = Get-DropCap $price $page.pageTotal $cfg
   if ($null -ne $cap) { $n = [Math]::Min($n, [Math]::Max(0, $cap - [int]$script:gotCopies[(Get-Key $name)])) }
@@ -198,12 +249,17 @@ function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
   $full = $s.title   # the page has the whole name; the confirm box must match it
   if (Test-CutName $full $card.name) { $full = $card.name }   # unless the page cut it short
   if (!(Test-Title $s.title $card.name)) { Say "Opened '$($s.title)' instead of '$($card.name)', backing out." Red; return 'failed' }
-  if (!(Test-InStock $s)) { Say "NOT buying $($card.name): its page doesn't prove it's in stock (sold out or resale)." Yellow; return 'skipped' }
-  if ($card.price -and $card.price -ne $s.price) { Say "NOT buying $($card.name): catalog said $($card.price) but its page says $($s.price)." Yellow; return 'skipped' }
+  if (!(Test-InStock $s)) { Say "NOT buying $($card.name): its page doesn't prove it's in stock (sold out or resale)." Yellow; if ($s.pageLeft -eq 0 -or ($s.soldOut -and $null -eq $s.pageLeft)) { return 'skipped' }; return 'failed' }
+  if ($card.price -and $card.price -ne $s.price) { Say "The catalog said $($card.price) but the page says $($s.price), so I'm going by the confirm box." Yellow; $s.price = $null }
+  $bk = Get-Key $card.name; if ($script:boxOnly.ContainsKey($bk)) { $s.price = if ($script:boxOnly[$bk]) { $script:boxOnly[$bk] } }
   if ($real -and ($known | Where-Object { (Test-Same $_ $card.name) -or (Test-Same $_ $full) })) { Say "NOT buying $($card.name): it isn't new." Yellow; return 'skipped' }
-  $why = if ($s.price -or $null -eq $s.balance) { Get-Skip $s.price $s.balance $cfg }; if ($why) { Say "Skipped $($card.name): $why" Yellow; if ($why -match 'could not read') { return 'failed' }; return 'skipped' }
+  if ($null -eq $s.balance) { $q = Get-State; if ($q) { $s.balance = $q.balance } }
+  # Never lose a drop over that: buy 1 first, and go on only if that worked. The game itself refuses anything you can't afford.
+  $guess = $null -eq $s.balance; $first = $guess -and !($script:blindOk[(Get-Key $full)] -and $s.price -and $s.price -le $cfg.DropBigPrice)
+  if ($guess) { $s.balance = if ($first) { [long]::MaxValue } else { [long]$cfg.DropSpendRare }; if ($first) { Say "Can't read your credits, so I'm trying to buy 1." Yellow } }
+  $why = if ($s.price) { Get-Skip $s.price $s.balance $cfg }; if ($why) { Say "Skipped $($card.name): $why" Yellow; return 'skipped' }
   $expect = $s.price; $page = $s; $tPage = $clock.ElapsedMilliseconds
-  $most = if ($expect) { Get-Most $expect $s $cfg $full } else { 1 }
+  $most = if ($expect -and !$first) { Get-Most $expect $s $cfg $full } elseif ($s.canBuy -eq 0) { 0 } else { 1 }
   $cap = if ($expect) { Get-DropCap $expect $s.pageTotal $cfg }
   if ($null -ne $cap -and $real) { $has = [int]$script:gotCopies[(Get-Key $full)]; if ($has -ge $cap) { return 'skipped' }
     if (!$has) { Say "$($card.name) costs over $($cfg.DropBigPrice) ($(if ($s.pageTotal) { $s.pageTotal } else { 'unknown' }) made), so buying $cap at most." } }
@@ -217,10 +273,13 @@ function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
     # The box already says 1, so there's nothing to type for a single copy.
     if ($page.qtyBox -and ($n -gt 1 -or $try -gt 1) -and !(Set-Quantity $page.qtyBox $n $true $(if ($try -gt 1) { 700 } else { 180 }))) { return 'failed' }
     if (!(Click-Word $page.buy)) { return 'failed' }
-    $s = Wait-State { param($q) $q.dialog -and $q.confirm -and $q.cancel } 6000
+    $s = Wait-State { param($q) $q.dialog -and $q.confirm -and $q.cancel } $(if ($n -eq 1) { 3000 } else { 6000 })
+    # One copy, and the box is there but its price can't be read: the name is enough.
+    if (!$s -and $n -eq 1) { $s = Wait-State { param($q) ($q.dialog -or $q.boxOne) -and $q.confirm -and $q.cancel } 3000
+      if ($s -and !$s.dialog) { if (!(Test-Same $s.boxOne $full)) { Say "The box says $($s.boxOne), expected $full. Cancelling." Red; [void](Click-Word $s.cancel); return 'failed' }; Say "Can't read the price in the box, buying 1 anyway." Yellow; $sum = $expect; $ok = $true; break } }
     if (!$s) { Say 'The confirm box did not show up in time. Closing anything left open and trying again.' Red; Close-Popup; return 'failed' }
     $d = $s.dialog
-    if (!$expect -and $d.qty -ge 1 -and $d.price -gt 0) { $expect = [long]($d.price / $d.qty); $script:boxPrice[(Get-Key $card.name)] = $expect; $why = Get-Skip $expect $page.balance $cfg; if ($why) { Say "Skipped $($card.name): $why" Yellow; [void](Click-Word $s.cancel); return 'skipped' }; $most = Get-Most $expect $page $cfg $full
+    if (!$expect -and $d.qty -ge 1 -and $d.price -gt 0) { $expect = [long]($d.price / $d.qty); $script:boxPrice[$bk] = $expect; if ((Test-Same $d.name $full) -and $script:boxOnly.ContainsKey($bk)) { $script:boxOnly[$bk] = $expect }; $why = Get-Skip $expect $page.balance $cfg; if ($why) { Say "Skipped $($card.name): $why" Yellow; [void](Click-Word $s.cancel); return 'skipped' }; $most = if ($first) { 1 } else { Get-Most $expect $page $cfg $full }
       if ($most -lt 1) { Say "Skipped $($card.name): saving for rare drops." Yellow; [void](Click-Word $s.cancel); return 'skipped' } }
     $sum = $expect * $n
     for ($look = 1; $look -le 2; $look++) {   # doesn't match: look once more, carefully, before cancelling
@@ -231,6 +290,7 @@ function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
     if ($ok) { break }
     Say "The box says $($d.qty)x $($d.name) for $($d.price), expected ${n}x $($card.name) for $sum. Cancelling." Red
     [void](Click-Word $s.cancel); Pause-Ms 300
+    if ($d.qty -eq $n -and (Test-Same $d.name $full)) { $script:boxOnly[$bk] = 0 }   # right item, so the price was misread: next try goes by the box
     if ($d.qty -eq $n) { break }   # quantity was right, so the item or price is wrong: don't try again
   }
   if (!$ok) { return 'failed' }
@@ -238,16 +298,19 @@ function Buy-Item($card, [bool]$real, [bool]$justOne = $false) {
   if (!$real) { Say "Box checked: ${n}x $($card.name) for $sum. (Page ready after $([Math]::Round($tPage / 1000, 1))s, box after $([Math]::Round($tBox / 1000, 1))s)"; [void](Click-Word $s.cancel); Pause-Ms 300; return 'rehearsed' }
   # Go again if more are allowed. "1" can also mean the limit wasn't readable, so check that once more too.
   $script:more = $n -lt $most -or ($most -eq 1 -and $page.canBuy -eq 1 -and $page.pageLeft -gt 1 -and !$justOne -and !$script:oneMore); $script:oneMore = $most -eq 1
+  if ($first) { $script:more = !$justOne -and $expect -and $expect -le $cfg.DropBigPrice -and $page.canBuy -ne 1 -and $page.pageLeft -ne 1; $script:oneMore = $false }
   if (!(Click-Word $s.confirm)) { return 'failed' }
   $gk = Get-Key $full; $script:gotCopies[$gk] = [int]$script:gotCopies[$gk] + $n   # counted as soon as it's confirmed, so it can never go over
   $s = Wait-State { param($q) $q.done } 6000
   if (!$s) {
     # After a restart the stock count can be wrong. Your credits show whether it really went through.
-    Close-Popup; $now = (Get-State).balance; $was = $page.balance
-    if ($null -ne $now -and $now -le $was - $sum * .5) { Say "BOUGHT ${n}x $($card.name) (credits went from $was to $now)" Green; [Console]::Beep(1200, 300); return 'bought' }
+    Close-Popup; $st = Get-State; $now = if (!$st.balanceOld -and !$guess) { $st.balance }; $was = $page.balance
+    if ($null -ne $now -and $now -lt $was -and $now -le $was - $sum * .5) { Say "BOUGHT ${n}x $($card.name) (credits went from $was to $now)" Green; [Console]::Beep(1200, 300); return 'bought' }
     if ($null -ne $now -and $now -ge $was -and $sum -ge 2000) { Say "$($card.name) says it's in stock, but the purchase didn't go through." Yellow; $script:gotCopies[$gk] -= $n; return 'nosale' }
     Say "Clicked Confirm on $($card.name) but never saw 'Purchase Complete'. Check your inventory." Red; return 'unsure' }
   if ($s.close) { [void](Click-Word $s.close); Pause-Ms 200 }
+  $script:blindOk[$gk] = 1
+  if (!$sum) { Say "BOUGHT 1x $($card.name) (couldn't read the price)" Green; [Console]::Beep(1200, 120); return 'bought' }
   Say "BOUGHT ${n}x $($card.name) for $sum total ($expect each, confirmed after $([Math]::Round($tBox / 1000, 1))s)" Green; [Console]::Beep(1200, 120); 'bought'
 }
 # Buys a drop, then goes again on the same page until your credits, the limit or the stock runs out (one purchase only holds so many).

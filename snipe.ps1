@@ -40,13 +40,23 @@ function Read-News($words, [double]$scale = 1) {
 }
 # Reads only the News Feed box (about 1/30 of a second once its place on screen is known).
 $script:newsAt = $null; $script:newsBox = $null; $script:newsTried = @{}; $script:feedDrop = $null; $script:watchNews = $false; $script:buying = $false
-function Get-News([System.Drawing.Bitmap]$b) {
-  $k = $b.Width / 3840; $all = New-Object System.Drawing.Rectangle ([int]($b.Width * .74)), ([int]($b.Height * .05)), ([int]($b.Width * .26)), ([int]($b.Height * .9))
-  $area = if ($script:newsBox) { [System.Drawing.Rectangle]::Intersect($script:newsBox, (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height)) } else { $all }
-  if ($area.Width -lt 50 -or $area.Height -lt 50) { $area = $all }
-  $script:newsAt = $null; Read-News (Read-Words $b $area $(if ($k -lt .39) { 3 } elseif ($k -lt .65) { 2.5 } else { 1 })) $k
-  $script:newsBox = if ($script:newsAt) { New-Object System.Drawing.Rectangle ([int]($script:newsAt.x - 40 * $k)), ([int]($script:newsAt.y - 30 * $k)), ([int](680 * $k)), ([int](830 * $k)) }
+function Get-NewsWords([System.Drawing.Bitmap]$b, [double]$sharp = 1) {
+  $script:newsK = if ($script:menu.u) { $script:menu.u / 1562 } else { $b.Width / 3840 }; $k = $script:newsK
+  $zoom = if ($k -lt .39) { 3 } elseif ($k -lt .65) { 2.5 } else { $sharp }; $full = New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height
+  $spots = @(); if ($script:newsBox) { $spots += [System.Drawing.Rectangle]::Intersect($script:newsBox, $full) }
+  $spots += New-Object System.Drawing.Rectangle ([int]($b.Width * .74)), ([int]($b.Height * .05)), ([int]($b.Width * .26)), ([int]($b.Height * .9))
+  foreach ($i in 0..$spots.Count) {
+    if ($i -eq $spots.Count) { if ($script:newsWide -and ((Get-Date) - $script:newsWide).TotalSeconds -lt 10) { return }; $script:newsWide = Get-Date; $a = $full } else { $a = $spots[$i] }   # not there: look everywhere, now and then
+    if ($a.Width -lt 50 -or $a.Height -lt 50) { continue }
+    $w = @(Read-Words $b $a $(if ($a -eq $full) { [Math]::Min($zoom, 2) } else { $zoom })); $n = $w | Where-Object { $q = $_; $_.t -eq 'News' -and ($w | Where-Object { $_.t -eq 'Feed' -and [Math]::Abs($_.y - $q.y) -lt $q.h }) } | Select-Object -First 1
+    if (!$n) { continue }
+    $box = New-Object System.Drawing.Rectangle ([int]($n.x - 40 * $k)), ([int]($n.y - 30 * $k)), ([int](680 * $k)), ([int](830 * $k)); $script:newsBox = $box; $script:newsAt = $n
+    # Cut off at the edge of what was read, or read from far away: read it once more in place.
+    $in = [System.Drawing.Rectangle]::Intersect($box, $full); if ($a -eq $full -or $in.Left -lt $a.Left -or $in.Right -gt $a.Right) { $w = @(Read-Words $b $in $zoom) }
+    return $w }
+  $script:newsBox = $null; $script:newsAt = $null
 }
+function Get-News([System.Drawing.Bitmap]$b) { $script:newsAt = $null; $w = @(Get-NewsWords $b); if ($w.Count) { Read-News $w $script:newsK } }
 # Remembers a freshly announced item that isn't known yet, so the main loop buys it first.
 function Find-NewsDrop([System.Drawing.Bitmap]$b) {
   if ($script:feedDrop -or !@($known).Count) { return }
@@ -199,8 +209,7 @@ function Find-Snipe($s, [bool]$idle, $cfg) {
   if ($cfg.SnipeBelowPercentOfRAP -le 0 -or !$s) { return $false }
   foreach ($c in $s.cards) { if ($c.rap) { $script:raps[$c.name] = $c.rap; if (!$c.inStock) { Add-Price $c.name $c.price $c.rap } } }
   Step 'copying the news feed'; $h = Get-GameWindow; $b = if ($h) { [TR.Win]::Capture($h) }; if (!$b) { return $false }
-  try { $x = [int]($b.Width * .74); $k = $b.Width / 3840
-    $feed = @(Read-Feed (Read-Words $b (New-Object System.Drawing.Rectangle $x, ([int]($b.Height*.05)), ($b.Width - $x), ([int]($b.Height*.9))) $(if ($k -lt .39) { 3 } elseif ($k -lt .65) { 2.5 } else { 1.5 })) $k) } finally { $b.Dispose() }
+  try { $w = @(Get-NewsWords $b 1.5); $feed = @(if ($w.Count) { Read-Feed $w $script:newsK }) } finally { $b.Dispose() }
   Step 'checking the feed'; $jobs = @()
   foreach ($c in $s.cards) { if (!$c.inStock -and !$c.odd -and (Test-Cheap $c.price $c.rap $cfg)) { $x1 = $c.cx; $y1 = $c.cy; $jobs += @{ name=$c.name; key="$(Get-Key $c.name)|$($c.price)"; wait=30; sure=$true; open={ Click-At $x1 $y1 }.GetNewClosure() } } }
   foreach ($f in $feed) { $rap = Get-Rap $f.name; $l = $f.link

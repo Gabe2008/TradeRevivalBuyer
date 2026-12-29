@@ -32,7 +32,7 @@ function Read-Game($words) {
   if (!$home1) { return $null }
   $u = $set.x - $home1.x; $hy = $home1.y; $hx = $home1.x
   $s = [pscustomobject]@{ u=$u; balance=$null; navCatalog=$null; newest=$null; cards=@(); buy=$null; back=$null
-    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false }
+    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne='' }
   $next = $words | Where-Object { $_.t -eq 'Next' -and $_.y -lt $hy } | Select-Object -First 1
   if ($next) { $b = $words | Where-Object { $_.x -lt $next.x -and $next.x - $_.x -lt $u * .16 -and [Math]::Abs($_.y - $next.y) -lt $_.h -and $_.t -match '^[\d,.]+$' } | Sort-Object x | Select-Object -Last 1
     if ($b) { $s.balance = ConvertTo-Number $b.t } }
@@ -52,6 +52,7 @@ function Read-Game($words) {
     $cb = if ($ct) { $words | Where-Object { $_.t -eq 'Confirm' -and $_.y - $ct.y -gt $u * .06 -and [Math]::Abs($_.x - $ct.x) -lt $u * .2 } | Sort-Object y | Select-Object -First 1 }
     if ($cb) { $s.boxText = Join-Words ($words | Where-Object { $_.y -gt $ct.y + $u * .02 -and $_.y -lt $cb.y - $u * .015 -and $_.x -gt $ct.x - $u * .012 -and $_.x + $_.w -lt $ct.x + $u * .365 }) }
     if ($s.boxText -match 'Buy ([\dlI|O,]+)\s?x (.+?) for ([\d,.]+) Credits') { $s.dialog = [pscustomobject]@{ qty=[int](($Matches[1] -replace '[lI|]','1' -replace 'O','0') -replace ',',''); name=$Matches[2]; price=ConvertTo-Number $Matches[3] } }
+    elseif ($s.boxText -match 'Buy [1lI|]\s?x (.+?) for\b') { $s.boxOne = $Matches[1] }   # one copy, but the price isn't readable
     # Two "Confirm" words: the box title and, below it, the button.
     $cs = @($words | Where-Object t -eq 'Confirm' | Sort-Object y)
     if ($cs.Count -ge 2 -and $cs[-1].y - $cs[0].y -gt $u * .06) { $s.confirm = $cs[-1] }
