@@ -17,6 +17,7 @@ Needs Windows 10 or 11. Run it on **one PC at a time**: Roblox disconnects an ac
 
 - Buys new drops from the News Feed, the catalog (All Items and Sword Skins) and Discord announcements. Never sold-out or old items.
 - If it cannot read the price or your credits, it tries to buy 1 anyway.
+- Buys the most allowed at once by typing the amount. If the game glitches on that, it buys single copies fast instead.
 - Buys resale listings well below their usual price, and a few rising items, within daily limits.
 - Jumps so you aren't kicked for idling, rejoins after disconnects, waits out server resets.
 - Tracks fights. **F6** bets on a random fighter, **F7** on the best guess. It never bets without a key press.

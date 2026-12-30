@@ -205,6 +205,7 @@ function Save-DropShot([string]$name) {
 # Copies to ask for: what credits, limit and stock allow, minus what the drop rule holds back.
 $script:gotCopies = @{}; $script:dropBudget = @{}; $script:boxPrice = @{}
 $script:boxOnly = @{}   # drops whose price was read wrong somewhere: only the confirm box counts for those (0 = its price isn't known yet)
+$script:singles = @{}; $script:typeFails = 0   # drops where typing an amount didn't work: those are bought one at a time. After 2 of them, every drop is.
 $script:blindOk = @{}   # drops where buying 1 without knowing your credits worked
 # An unreadable box still has to show this item's name somewhere, before 1 copy is bought.
 function Test-BoxIs($s, [string]$name) {
@@ -287,11 +288,13 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
     if (!$script:gotCopies[(Get-Key $full)]) { Say "Skipped $($card.name): $expect credits is over a quarter of what you have, and it isn't rare." Yellow }; return 'skipped' }
   if ($most -lt 1) { Say "Skipped $($card.name): the game won't let you buy any more of it." Yellow; return 'skipped' }
   if (!$page.qtyBox -or $justOne) { $most = 1 }
-  # Try the most copies first. If the box doesn't show that number, cancel and type it again slower, then settle for 1.
+  # Type the amount once. If that doesn't work, buy single copies as fast as possible instead (Buy-Drop keeps going until it has enough).
+  $solo = $script:singles[$bk] -or $script:typeFails -ge 2
   $ok = $false; $script:more = $false; $try = 0
-  foreach ($n in $(if (!$page.qtyBox) { ,1 } elseif ($most -eq 1) { 1, 1 } else { $most, $most, 1 })) { $try++
+  foreach ($n in $(if (!$page.qtyBox) { ,1 } elseif ($most -eq 1 -or $solo) { 1, 1 } else { $most, 1 })) { $try++
+    if ($try -eq 2 -and $most -gt 1 -and !$solo) { $script:singles[$bk] = 1; Say "Typing $most didn't work, so I'm buying them one at a time." Yellow }
     # The box already says 1, so there's nothing to type for a single copy.
-    if ($page.qtyBox -and ($n -gt 1 -or $try -gt 1) -and !(Set-Quantity $page.qtyBox $n $true $(if ($try -gt 1) { 700 } else { 180 }))) { return 'failed' }
+    if ($page.qtyBox -and ($n -gt 1 -or $try -gt 1) -and !(Set-Quantity $page.qtyBox $n $true $(if ($try -gt 1) { 400 } else { 180 }))) { return 'failed' }
     $script:boxWant = @{ n=$n; name=$full; price=$expect }; if (!(Click-Word $page.buy)) { return 'failed' }
     $script:openSince = $null   # an open box that stays unreadable isn't worth 6 seconds
     $s = Wait-State { param($q) if ($q.boxOpen -and !$q.dialog) { if (!$script:openSince) { $script:openSince = Get-Date } }; ($q.dialog -and $q.confirm -and $q.cancel) -or ($script:openSince -and $q.boxOpen -and ((Get-Date) - $script:openSince).TotalMilliseconds -gt 900) } $(if ($try -eq 1) { 2000 } else { 6000 })
@@ -300,8 +303,8 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
     if ($s -and !$s.dialog) {
       if ($s -and !$s.dialog) { if (!(Test-BoxIs $s $full)) { Say "The box says '$($s.boxText)', expected $full. Cancelling." Red; [void](Click-Word $s.cancel); return 'failed' }; Say "Can't read the price in the box, buying 1 anyway." Yellow; $sum = $expect; $ok = $true; break } }
     if (!$s) { Say 'The confirm box did not show up in time.' Red; Save-DropShot "nobox $full"; Close-Popup
-      # Still on the item: press Buy again right here, typing slower, instead of going back to the catalog.
-      $q = if ($try -lt 3) { Get-State }; if ($q -and $q.buy -and $q.title -and (Test-Title $q.title $card.name)) { $page.buy = $q.buy; if ($q.qtyBox) { $page.qtyBox = $q.qtyBox }; continue }; return 'failed' }
+      # Still on the item: press Buy again right here, with 1 copy, instead of going back to the catalog.
+      $q = if ($try -lt 2) { Get-State }; if ($q -and $q.buy -and $q.title -and (Test-Title $q.title $card.name)) { $page.buy = $q.buy; if ($q.qtyBox) { $page.qtyBox = $q.qtyBox }; continue }; return 'failed' }
     $d = $s.dialog
     if (!$expect -and $d.qty -ge 1 -and $d.price -gt 0) { $expect = [long]($d.price / $d.qty); $script:boxPrice[$bk] = $expect; if ((Test-Same $d.name $full) -and $script:boxOnly.ContainsKey($bk)) { $script:boxOnly[$bk] = $expect }; $why = Get-Skip $expect $page.balance $cfg; if ($why) { Say "Skipped $($card.name): $why" Yellow; [void](Click-Word $s.cancel); return 'skipped' }; $most = if ($first) { 1 } else { Get-Most $expect $page $cfg $full }
       if ($most -lt 1) { Say "Skipped $($card.name): saving for rare drops." Yellow; [void](Click-Word $s.cancel); return 'skipped' } }
@@ -309,7 +312,8 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
     for ($look = 1; $look -le 2; $look++) {   # doesn't match: look once more, carefully, before cancelling
     $ok = $d.qty -eq $n -and ($d.price -eq $sum -or $d.price -eq $expect) -and (Test-Same $d.name $full)
     # The game caps how many fit in one purchase (50). Fewer than asked is fine if the total matches that number exactly.
-    if (!$ok -and $d.qty -ge 1 -and $d.qty -lt $n -and $d.price -eq $expect * $d.qty -and (Test-Same $d.name $full)) { $n = [int]$d.qty; $sum = $expect * $n; $ok = $true }
+    # Also fine: a number left in the box while buying singles, as long as it isn't more than wanted.
+    if (!$ok -and $d.qty -ge 1 -and $d.qty -ne $n -and $d.qty -le $most -and $d.price -eq $expect * $d.qty -and (Test-Same $d.name $full)) { if ($d.qty -lt $n -and $d.qty -lt 50 -and !$solo) { $script:singles[$bk] = 1; Say "Typed $n but the box says $($d.qty), so I'm taking that and buying the rest one at a time." Yellow }; $n = [int]$d.qty; $sum = $expect * $n; $ok = $true }
     if ($ok -or $look -eq 2) { break }; $q = Get-State; if (!$q -or !$q.dialog -or !$q.confirm -or !$q.cancel) { break }; $s = $q; $d = $s.dialog }
     if ($ok) { break }
     Say "The box says $($d.qty)x $($d.name) for $($d.price), expected ${n}x $($card.name) for $sum. Cancelling." Red
@@ -321,7 +325,7 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
   $tBox = $clock.ElapsedMilliseconds
   if (!$real) { Say "Box checked: ${n}x $($card.name) for $sum. (Page ready after $([Math]::Round($tPage / 1000, 1))s, box after $([Math]::Round($tBox / 1000, 1))s)"; [void](Click-Word $s.cancel); Pause-Ms 300; return 'rehearsed' }
   # Go again if more are allowed. "1" can also mean the limit wasn't readable, so check that once more too.
-  $script:more = $n -lt $most -or ($most -eq 1 -and $page.canBuy -eq 1 -and $page.pageLeft -gt 1 -and !$justOne -and !$script:oneMore); $script:oneMore = $most -eq 1
+  $script:more = $n -lt $most -or (!$solo -and !$script:singles[$bk] -and $most -eq 1 -and $page.canBuy -eq 1 -and $page.pageLeft -gt 1 -and !$justOne -and !$script:oneMore); $script:oneMore = $most -eq 1
   if ($first) { $script:more = !$justOne -and $expect -and $expect -le $cfg.DropBigPrice -and $page.canBuy -ne 1 -and $page.pageLeft -ne 1; $script:oneMore = $false }
   if (!(Click-Word $s.confirm)) { return 'failed' }
   $gk = Get-Key $full; $script:gotCopies[$gk] = [int]$script:gotCopies[$gk] + $n   # counted as soon as it's confirmed, so it can never go over
@@ -334,19 +338,24 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
     Say "Clicked Confirm on $($card.name) but never saw 'Purchase Complete'. Check your inventory." Red; return 'unsure' }
   if ($s.close) { [void](Click-Word $s.close); Pause-Ms 200 }
   $script:blindOk[$gk] = 1
+  if ($n -gt 1 -and !$script:singles[$bk]) { $script:typeFails = 0 } elseif ($script:singles[$bk] -eq 1) { $script:singles[$bk] = 2; $script:typeFails++ }   # singles worked where typing didn't
   if (!$sum) { Say "BOUGHT 1x $($card.name) (couldn't read the price)" Green; [Console]::Beep(1200, 120); return 'bought' }
   Say "BOUGHT ${n}x $($card.name) for $sum total ($expect each, confirmed after $([Math]::Round($tBox / 1000, 1))s)" Green; [Console]::Beep(1200, 120); 'bought'
 }
 # Buys a drop, then goes again on the same page until your credits, the limit or the stock runs out (one purchase only holds so many).
 function Buy-Drop($d, [bool]$one) {
   $script:buying = $true; $script:oneMore = $false
-  try { $r = Buy-Item $d $true $one; if ($r -ne 'bought') { Save-DropShot $d.name; return $r }
-    for ($i = 0; $i -lt 25 -and $script:more -and $script:online; $i++) {
-      $q = Wait-State { param($q) $q.buy -and $q.title -and !$q.dialog -and !$q.done } 1500
+  try { $r = Buy-Item $d $true $one; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; $clock2 = [Diagnostics.Stopwatch]::StartNew()
+    # Buying singles: one that fails doesn't end it. Open the item fresh and carry on, up to 3 misses in a row.
+    $again = !$one -and $script:singles[$k] -and $r -in 'failed', 'unsure'
+    if (!$got -and !$again) { Save-DropShot $d.name; return $r }
+    for ($i = 0; $i -lt $(if ($script:singles[$k] -or $script:typeFails -ge 2) { 120 } else { 25 }) -and $clock2.Elapsed.TotalSeconds -lt 150 -and ($script:more -or $again) -and $script:online; $i++) {
+      $q = if (!$again) { Wait-State { param($q) $q.buy -and $q.title -and !$q.dialog -and !$q.done } 1500 }
       if ($q -and (Test-Title $q.title $d.name)) { $c2 = [pscustomobject]@{ name=$d.name; price=$null; here=$q } }
       else { Open-Newest; $q = Get-State; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
-      if (!$c2 -or (Buy-Item $c2 $true) -ne 'bought') { break } }
-    'bought' } finally { $script:buying = $false }
+      if (!$c2) { break }; $r2 = Buy-Item $c2 $true; $again = $false
+      if ($r2 -eq 'bought') { $got = $true; $miss = 0 } elseif ($script:singles[$k] -and $r2 -in 'failed', 'unsure' -and ++$miss -lt 3) { $again = $true } else { if (!$got) { $r = $r2 }; break } }
+    if ($got) { 'bought' } else { Save-DropShot $d.name; $r } } finally { $script:buying = $false }
 }
 # Jump on schedule while you're away. If you're busy on the PC, wait, but never past 15 minutes (Roblox kicks at about 20).
 function Test-JumpDue([double]$minutes, [bool]$idle, [double]$every) {
