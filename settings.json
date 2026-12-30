@@ -12,6 +12,7 @@
   "JumpEveryMinutes": 8,
   "CheapAlertPercentOfRAP": 0,
   "SnipeBelowPercentOfRAP": 60,
+  "StealPrice": 100,
   "FairBuyPercentOfRAP": 97,
   "SnipeMaxPercentEach": 10,
   "SnipeMaxPercentPerDay": 25,

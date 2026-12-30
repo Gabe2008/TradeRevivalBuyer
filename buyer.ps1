@@ -83,6 +83,11 @@ while ($true) {
     [Console]::Beep(900, 200); $pending = @{}
     if ($r -in 'failed', 'nosale') { $pending[$k] = 1; $script:swordAt = [datetime]::MinValue } else { $known = @($f.name) + $known; $handled = @($f.name) + $handled }
     Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date; continue }
+  # Someone listed something for next to nothing: go for it before anyone else does.
+  if ($script:feedSteal) { $f = $script:feedSteal; $script:feedSteal = $null
+    if (!$WatchOnlySeconds) { Say "STEAL: $($f.name) is listed for $($f.price). Going for it." Green; [Console]::Beep(1500, 200)
+      $r = Invoke-Snipe { Open-Steal $f } $f.name $cfg; if ($r -eq 'failed') { Say "Didn't get $($f.name) for $($f.price): it was gone or didn't open." Yellow }
+      Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date; $pending = @{}; continue } }
   # No item list for a while: something is in the way. Clear it, and in away mode reopen the game if that doesn't help.
   if (!$listAt -or !$idle -or $WatchOnlySeconds -or ($s.newestOn -and $s.cards.Count -ge 5)) { $listAt = Get-Date; $stuckAt = $null }
   elseif (((Get-Date) - $listAt).TotalSeconds -gt 30 -and (!$stuckAt -or ((Get-Date) - $stuckAt).TotalSeconds -gt 20)) {
