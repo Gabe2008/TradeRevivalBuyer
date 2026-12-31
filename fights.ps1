@@ -1,8 +1,13 @@
 # Reads duels off the screen and keeps fighters' records. Never clicks and never bets.
 function Get-TextLines($words) { @($words) | Group-Object line | ForEach-Object { $g = @($_.Group | Sort-Object x); [pscustomobject]@{ text=(($g | ForEach-Object t) -join ' '); x=$g[0].x; y=$g[0].y; h=$g[0].h; words=$g } } }
 function Test-ChatArea($o, $w, $h) { $o.x -lt $w * .4 -and $o.y -gt $h * .7 }   # so nobody can fake a result by typing it in chat
+# The number in "trader_11111111311" gets read as letters ("tttttttt3i1"). Those names are always digits, so put them back.
+function Repair-Name([string]$n) {
+  if ($n -cmatch '^\W*((?i:trad[ea][rt]))[_ ]*([\dtTiIlLjJ|!oOsSzZB .,_:]{5,})$') { $d = $Matches[2] -creplace '[tTiIlLjJ|!]', '1' -creplace '[oO]', '0' -creplace '[sS]', '5' -creplace '[zZ]', '2' -creplace 'B', '8' -replace '\D', ''; if ($d.Length -ge 5) { return "trader_$d" } }
+  $n
+}
 function Read-Result($lines, $w, $h) {
-  foreach ($l in $lines) { if (!(Test-ChatArea $l $w $h) -and $l.text -match '^\W*(\S.*?) beat (\S.*?) in a duel') { [pscustomobject]@{ winner=$Matches[1].Trim(); loser=$Matches[2].Trim() } } }   # there can be several
+  foreach ($l in $lines) { if (!(Test-ChatArea $l $w $h) -and $l.text -match '^\W*(\S.*?) beat (\S.*?) in a duel') { [pscustomobject]@{ winner=(Repair-Name $Matches[1].Trim()); loser=(Repair-Name $Matches[2].Trim()) } } }   # there can be several
 }
 # Several fights can run at once, each with its own scoreboard.
 function Read-Score($words, $w, $h) {
@@ -12,7 +17,7 @@ function Read-Score($words, $w, $h) {
   if ($a -match '^(.+?) ?[\[(|]\s?(\S)\s?[\])|]' ) { $n1 = $Matches[1]; $s1 = $Matches[2] } else { continue }
   if ($z -match '[\[(|]\s?(\S)\s?[\])|] ?(.+)$') { $n2 = $Matches[2]; $s2 = $Matches[1] } else { continue }
   $num = { param($c) $c = $c -replace '[oO]','0' -replace '[lI|]','1' -replace '[sS]','5'; if ($c -match '^\d$') { [int]$c } }
-  [pscustomobject]@{ a=$n1.Trim(); b=$n2.Trim(); sa=(& $num $s1); sb=(& $num $s2) }
+  [pscustomobject]@{ a=(Repair-Name $n1.Trim()); b=(Repair-Name $n2.Trim()); sa=(& $num $s1); sb=(& $num $s2) }
   }
 }
 # Windows skips very short names ("vfx") when they stand alone, so read just that spot, enlarged and written twice.
@@ -25,22 +30,44 @@ function Read-CardName([System.Drawing.Bitmap]$bmp, [double]$cx, [double]$cy, [d
     foreach ($i in 0, 1) { $g.DrawImage($bmp, (New-Object System.Drawing.Rectangle ($pad + $i * $wide), $pad, $wide, $tall), $r, 'Pixel') }
     Read-Words $c (New-Object System.Drawing.Rectangle 0, 0, $c.Width, $c.Height) 1 | Where-Object { $_.x + $_.w / 2 -lt $pad + $wide } | ForEach-Object { [pscustomobject]@{ t=$_.t; x=$r.X + ($_.x - $pad) / $k; y=$r.Y + ($_.y - $pad) / $k; w=$_.w / $k; h=$_.h / $k; line=9000; angle=0 } } } finally { $g.Dispose(); $c.Dispose() }
 }
+# Some names only show up at certain sizes, so try a few. Whatever two sizes agree on wins, otherwise the longest.
+function Read-NameHard([System.Drawing.Bitmap]$bmp, [double]$cx, [double]$cy, [double]$gap) {
+  $r = [System.Drawing.Rectangle]::Intersect((New-Object System.Drawing.Rectangle ([int]($cx - $gap * .46)), ([int]($cy - $gap * .09)), ([int]($gap * .92)), ([int]($gap * .17))), (New-Object System.Drawing.Rectangle 0, 0, $bmp.Width, $bmp.Height)); if ($r.Width -lt 20 -or $r.Height -lt 5) { return }
+  # A row of 1s only shows up when stretched sideways: "tra d e r -1-111-1-1-1-131-1" is trader_11111111311.
+  $r2 = [System.Drawing.Rectangle]::Intersect((New-Object System.Drawing.Rectangle ([int]($cx - $gap * .45)), ([int]($cy - $gap * .055)), ([int]($gap * .9)), ([int]($gap * .11))), $r)
+  foreach ($high in 72, 96, 48) { $k = $high / $r2.Height; $wide = [int]($r2.Width * $k * 2.6); $z = New-Object System.Drawing.Bitmap ($wide + $high * 4), ($high * 3); $g = [System.Drawing.Graphics]::FromImage($z)
+    try { $g.Clear($bmp.GetPixel($r2.X + 1, $r2.Y + 1)); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($bmp, (New-Object System.Drawing.Rectangle ($high * 2), $high, $wide, $high), $r2, 'Pixel')
+      $t = (@(Read-Words $z (New-Object System.Drawing.Rectangle 0, 0, $z.Width, $z.Height) 1 | Sort-Object x) | ForEach-Object t) -join '' } finally { $g.Dispose(); $z.Dispose() }
+    if ($t -match '^\W*tra(d|ci|cl)?e?r?[-_.]*([-\dlI|.]{5,})$') { $d = $Matches[2] -creplace '[lI|]', '1' -replace '\D', ''; if ($d.Length -ge 5) { return [pscustomobject]@{ t="trader_$d"; x=$cx - $gap * .4; y=$cy - $gap * .035; w=$gap * .8; h=$gap * .07; line=9000; angle=0 } } } }
+  $seen = @{}; $best = $null; $long = 0
+  foreach ($wide in 520, 1000, 1300, 700, 1600) { $k = [Math]::Max(1, $wide / $r.Width); $w = @(Read-Words $bmp $r $k | Where-Object { $_.t -ne 'vs' }); $t = Repair-Name ((@($w | Sort-Object x) | ForEach-Object t) -join ' '); $key = Get-Key $t
+    if ($key.Length -lt 2 -or $key -eq 'trader') { continue }
+    $x = $w | Sort-Object x; $o = [pscustomobject]@{ t=$t; x=$x[0].x; y=$x[0].y; w=$x[-1].x + $x[-1].w - $x[0].x; h=$x[0].h; line=9000; angle=0 }
+    if ($seen[$key]) { return $o }; $seen[$key] = 1; if ($key.Length -gt $long) { $long = $key.Length; $best = $o } }
+  $best
+}
 $script:boxUnread = $false
 function Read-BetBox($words, $w, $h, $bmp = $null) {
   $script:boxUnread = $false
   $t = $words | Where-Object { $a = $_; $_.t -eq 'Duel' -and !(Test-ChatArea $_ $w $h) -and ($words | Where-Object { $_.t -eq 'Bet' -and [Math]::Abs($_.y - $a.y) -lt $a.h -and $_.x -lt $a.x -and $a.x - $_.x -lt $a.h * 8 }) } | Select-Object -First 1
   if (!$t) { return }
   $near = @($words | Where-Object { $_.y -gt $t.y -and $_.y -lt $t.y + $t.h * 8 -and [Math]::Abs($_.x - $t.x) -lt $t.h * 24 })
-  $p = @($near | Where-Object { $_.t -match '^Pool' } | Sort-Object x); if ($p.Count -lt 2) { return }
+  $p = @($near | Where-Object { $_.t -match '^P[oO0v]{2}[lIt1|]' } | Sort-Object x); if ($p.Count -lt 2) { return }
   $row = @($near | Where-Object { [Math]::Abs($_.y - $p[0].y) -lt $p[0].h })
   $end = ($row | Where-Object { $_.x -lt $p[1].x } | ForEach-Object { $_.x + $_.w } | Measure-Object -Maximum).Maximum; $mid = ($end + $p[1].x) / 2
   $names = @($near | Where-Object { $_.y -gt $t.y + $t.h -and $_.y -lt $p[0].y - $p[0].h * .5 -and $_.t -ne 'vs' })
   if ($bmp) { $mids = @(foreach ($q in ($row | Where-Object { $_.x -lt $p[1].x }), ($row | Where-Object { $_.x -ge $p[1].x })) { $m = $q | ForEach-Object { $_.x; $_.x + $_.w } | Measure-Object -Minimum -Maximum; ($m.Minimum + $m.Maximum) / 2 })
     $gap = $mids[1] - $mids[0]; $ny = $p[0].y + $p[0].h / 2 - $gap * .107
-    foreach ($i in 0, 1) { if (!($names | Where-Object { (($_.x + $_.w / 2) -lt $mid) -eq ($i -eq 0) })) { $names += @(Read-CardName $bmp $mids[$i] $ny $gap) } } }
+    foreach ($i in 0, 1) { if (!($names | Where-Object { (($_.x + $_.w / 2) -lt $mid) -eq ($i -eq 0) })) { $names += @(Read-CardName $bmp $mids[$i] $ny $gap) }
+      $side = @($names | Where-Object { (($_.x + $_.w / 2) -lt $mid) -eq ($i -eq 0) })
+      if (!$side.Count -or (Get-Key (@($side | ForEach-Object t) -join '')) -in '', 'trader') {
+        $names = @($names | Where-Object { (($_.x + $_.w / 2) -lt $mid) -ne ($i -eq 0) }); $hard = Read-NameHard $bmp $mids[$i] $ny $gap
+        # Still nothing: you can bet anyway, this fighter just has no name (and no record).
+        $names += if ($hard) { $hard } else { [pscustomobject]@{ t='(unreadable name)'; x=$mids[$i] - $gap * .2; y=$ny - $gap * .02; w=$gap * .4; h=$gap * .04; line=9000; angle=0 } } } } }
   $n1 = (@($names | Where-Object { $_.x + $_.w / 2 -lt $mid } | Sort-Object x) | ForEach-Object t) -join ' '; $n2 = (@($names | Where-Object { $_.x + $_.w / 2 -gt $mid } | Sort-Object x) | ForEach-Object t) -join ' '
   $n1 = $n1 -replace '^\W*[sS]{1,2} [sS]{2} (?=\S)', ''; $n2 = $n2 -replace '^\W*[sS]{1,2} [sS]{2} (?=\S)', ''   # a badge in front of a name, read as letters
-  if (!$n1 -or !$n2) { $script:boxUnread = $true; return }
+  $n1 = Repair-Name $n1; $n2 = Repair-Name $n2
+  if (!$n1 -or !$n2 -or $n1 -eq $n2) { $script:boxUnread = $true; return }
   $pool = { param($q) $v = $row | Where-Object { $_.x -gt $q.x + $q.w * .8 } | Sort-Object x | Select-Object -First 1; if ($v) { ConvertTo-Number ($v.t -replace '^[oO]$','0') } }
   # Where to click, and what the amount box shows. The button is the "Bet" below the pools, right of the amount box.
   $low = @($words | Where-Object { $_.y -gt $p[0].y + $p[0].h * 1.5 -and $_.y -lt $t.y + $t.h * 14 -and [Math]::Abs($_.x - $t.x) -lt $t.h * 24 })

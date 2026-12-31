@@ -104,7 +104,9 @@ $script:cur = $null; $script:cand = $null; $script:boxAt = [datetime]::MinValue;
 # The same long name with a few letters misread ("no flnemaincnaracter" for "notthemaincharacter").
 function Test-Near([string]$a, [string]$b) { [TR.Names]::Near($a, $b) }
 # Same two fighters: one name must match properly, the other may be a bit misread.
-function Test-Two($a, $b, $c, $d) { ((Test-Same $a $c) -and (Test-Near $b $d)) -or ((Test-Same $b $d) -and (Test-Near $a $c)) }
+# A name that couldn't be read this time may be anyone's, as long as the other one matches.
+function Test-Maybe($x, $y) { $x -eq '(unreadable name)' -or $y -eq '(unreadable name)' -or (Test-Near $x $y) }
+function Test-Two($a, $b, $c, $d) { ((Test-Same $a $c) -and (Test-Maybe $b $d)) -or ((Test-Same $b $d) -and (Test-Maybe $a $c)) }
 function Test-Pair($x, $y) { $x -and $y -and (Test-Two $x.a $x.b $y.a $y.b) }
 # A name nobody has seen that's nearly a known fighter's is a misread of it.
 function Get-RealName([string]$n) {
@@ -116,8 +118,10 @@ function Step-Box($x, $cfg) {
   if (!$x) { $script:cand = $null
     if ($script:cur -and ($now - $script:boxAt).TotalSeconds -gt 2.5) { Save-Pools $script:cur; $script:cur = $null; Remove-Item $script:offerFile -ErrorAction SilentlyContinue }   # closed
     return 'none' }
-  $twice = Test-Pair $x $script:cand; $steady = $twice -and $x.pa -eq $script:cand.pa -and $x.pb -eq $script:cand.pb; $script:cand = $x
+  $no = '(unreadable name)'; $twice = (Test-Pair $x $script:cand) -and ($no -in $x.a, $x.b) -eq ($no -in $script:cand.a, $script:cand.b); $steady = $twice -and $x.pa -eq $script:cand.pa -and $x.pb -eq $script:cand.pb; $script:cand = $x
   $c = $script:cur; $same = $c -and (Test-Pair $x $c.box)
+  # The name that was unreadable at first is readable now: show the options again, with that fighter's real record.
+  if ($same -and !$c.placed -and '(unreadable name)' -in $c.box.a, $c.box.b -and '(unreadable name)' -notin $x.a, $x.b) { $same = $false }
   if ($same) { $script:boxAt = $now }
   if (!$twice) { return 'again' }   # names must read the same twice
   $script:boxAt = $now
@@ -150,10 +154,16 @@ function Test-Cursor([System.Drawing.Bitmap]$b, $w) {
   $e.w -le [Math]::Max(3, $d * .2) -and ($e.low - $e.top + 1) -ge $d * 1.15
 }
 function Get-BetScreen([bool]$wide = $false) {
-  $h = Get-GameWindow; if (!$h) { return }; $b = [TR.Win]::Capture($h); if (!$b) { return }
-  try { $fx = if ($wide) { .4 } else { .7 }; $fy = if ($wide) { .4 } else { .6 }
-    $w = @(Read-Words $b (New-Object System.Drawing.Rectangle ([int]($b.Width*$fx)), ([int]($b.Height*$fy)), ([int]($b.Width*(1-$fx))), ([int]($b.Height*(1-$fy)))) $(if ($b.Width -lt 2400) { 2.5 } else { 1.5 }))
-    $x = Read-BetBox $w $b.Width $b.Height $b; if (!$x) { return }
+  $h = Get-GameWindow; if (!$h) { return }; $b = [TR.Win]::Capture($h); if (!$b) { return }; try { Read-BetScreen $b $wide } finally { $b.Dispose() }
+}
+function Read-BetScreen([System.Drawing.Bitmap]$b, [bool]$wide = $false) {
+  $fx = if ($wide) { .4 } else { .7 }; $fy = if ($wide) { .4 } else { .6 }
+    # Part of a bet box showing but not enough of it readable: look again closer.
+    $x = $null; $x1 = $null; foreach ($zoom in $(if ($b.Width -lt 2400) { 2.5, 4 } else { 1.5, 2.5 })) {
+      $w = @(Read-Words $b (New-Object System.Drawing.Rectangle ([int]($b.Width*$fx)), ([int]($b.Height*$fy)), ([int]($b.Width*(1-$fx))), ([int]($b.Height*(1-$fy)))) $zoom)
+      $x = Read-BetBox $w $b.Width $b.Height $b; if (($x -and $x.button) -or !($w | Where-Object { $_.t -match '^(Duel|P[oO0]{2}[lIt1].*|bets?\))$' })) { break }
+      if ($x -and !$x1) { $x1 = $x; $w1 = $w } }
+    if (!$x -and $x1) { $x = $x1; $w = $w1 }; if (!$x) { return }; $script:boxUnread = $false
     if ($x.raw -match '^([\d,.]+)[1Il|!\]\[/]$') { $most = $Matches[1]; if (Test-Cursor $b $x.last) { $x.typed = ConvertTo-Number $most } }
     # The box says "Betting on NAME" once someone is picked. The card also turns blue (darker while the mouse is on it) and the Bet button green.
     $blue = { param($n) $c = $b.GetPixel([int]($n.x - $n.h * .8), [int]($n.y + $n.h / 2)); $c.B - $c.R -gt 15 }
@@ -162,7 +172,7 @@ function Get-BetScreen([bool]$wide = $false) {
     $x | Add-Member ready $(if ($x.button) { $c = $b.GetPixel([int]($x.button.x - $x.button.h), [int]($x.button.y + $x.button.h / 2)); $c.G -gt $c.R + 60 } else { $false })
     $m = [regex]::Match($all, 'Your bet:? ?([\d,.oO]+)')
     $x | Add-Member placed $(if ($m.Success) { ConvertTo-Number ($m.Groups[1].Value -replace '[oO]', '0') } elseif ($all -match 'Bet placed|already bet') { -1 })
-    $x | Add-Member wide $wide -PassThru } finally { $b.Dispose() }
+    $x | Add-Member wide $wide -PassThru
 }
 function Find-BetScreen { $x = Get-BetScreen; if (!$x -or !$x.button) { $x = Get-BetScreen $true }; $x }
 # Runs the moment you press F6 or F7, ahead of whatever else the bot is doing.
