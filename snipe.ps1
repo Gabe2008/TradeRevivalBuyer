@@ -170,7 +170,7 @@ function Wait-Page([string]$name, $ms = 4500) {
 # Reads whatever box the game shows after pressing a reseller's Buy button.
 function Get-ResaleBox { $w = Get-Words; if (!$w) { return $null }
   $g = Read-Game $w.words; $all = ($w.words | ForEach-Object t) -join ' '; $m = [regex]::Match($(if ($g -and $g.boxText) { $g.boxText } else { $all }), 'Buy ([^?]+?) for ([\d,.]+|[\dOolI|][\dOolI|,.]*) Cr\w+')
-  [pscustomobject]@{ box=($all -match 'Confirm Purchase'); name=$(if ($m.Success) { $m.Groups[1].Value }); price=$(if ($m.Success) { if ($m.Groups[2].Value -match '^[\d,.]+$') { ConvertTo-Number $m.Groups[2].Value } else { ConvertTo-Digits $m.Groups[2].Value } }); confirm=$g.confirm; cancel=$g.cancel; done=$g.done; close=$g.close; balance=$g.balance } }
+  [pscustomobject]@{ box=($all -match 'Confirm Purchase'); name=$(if ($m.Success) { $m.Groups[1].Value }); price=$(if ($m.Success) { if ($m.Groups[2].Value -match '^[\d,.]+$') { ConvertTo-Number $m.Groups[2].Value } else { ConvertTo-Digits $m.Groups[2].Value } }); confirm=$g.confirm; cancel=$g.cancel; done=$g.done; close=$g.close; balance=$g.balance; busy=$g.busy } }
 function Test-Cheap($price, $rap, $cfg) { $price -gt 0 -and $rap -ge 100 -and $price -le $rap * [Math]::Max([double]$cfg.SnipeBelowPercentOfRAP, [double]$cfg.FairBuyPercentOfRAP) / 100 }
 # Goes through the whole catalog, cheapest first, and checks the first good buy it sees. Stops for a new Discord post.
 function Find-CatalogDeal($cfg, $post) {
@@ -221,9 +221,9 @@ function Invoke-Snipe([scriptblock]$open, [string]$name, $cfg) {
     if ($b -and $b.box -and !$b.done) {
       if ($b.price -ne $p -or !(Get-Key $b.name).Contains((Get-Key $r.title))) { Say "The box says '$($b.name)' for $($b.price), expected $($r.title) for $p. Cancelling." Red; if ($b.cancel) { [void](Click-Word $b.cancel) } else { Close-Popup }; return 'failed' }
       if (!(Click-Word $b.confirm)) { return 'failed' }
-      $e = [Environment]::TickCount + 5000; do { Pause-Ms 80; $b = Get-ResaleBox } while (!($b -and $b.done) -and [Environment]::TickCount -lt $e) }
+      $e = [Environment]::TickCount + 5000; $e2 = $e + 10000; do { Pause-Ms 80; $b = Get-ResaleBox; if ($b.busy) { $e = [Math]::Min($e2, [Environment]::TickCount + 3000) } } while (!($b -and $b.done) -and [Environment]::TickCount -lt $e) }
     if ($b -and $b.done) { if ($b.close) { [void](Click-Word $b.close) }; $ok = $true }
-    else { Close-Popup; $now = (Get-State).balance; $ok = $null -ne $now -and $now -le $r.balance - $p * .5 }
+    else { Close-Popup; $st = Get-State; $now = $st.balance; $ok = if ($null -ne $r.own -and $null -ne $st.own) { $st.own -gt $r.own } else { $null -ne $now -and $now -le $r.balance - $p * .5 } }
     if (!$ok) { Say "Didn't get $($r.title). Someone was probably faster." Yellow; return $(if ($got) { 'bought' } else { 'failed' }) }
     [pscustomobject]@{ time=(Get-Date).ToString('o'); name=$r.title; price=$p; rap=$r.rap } | Export-Csv $(if ($inv) { $script:investLog } else { $script:snipeLog }) -Append -NoTypeInformation -Encoding UTF8
     $got++; Say "$(if ($inv) { 'INVESTED in' } else { 'SNIPED' }) $($r.title) for $p (RAP $($r.rap))" Green; [Console]::Beep(1500, 300); Pause-Ms 500

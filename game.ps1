@@ -48,7 +48,7 @@ function Read-Game($words) {
   if (!$home1) { return $null }
   $u = $set.x - $home1.x; $hy = $home1.y; $hx = $home1.x
   $s = [pscustomobject]@{ u=$u; balance=$null; navCatalog=$null; newest=$null; cards=@(); buy=$null; back=$null
-    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne=''; boxOpen=$false }
+    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne=''; boxOpen=$false; boxRight=$null; own=$null; busy=$false; gone=$false }
   $next = $words | Where-Object { $_.t -eq 'Next' -and $_.y -lt $hy } | Select-Object -First 1
   if ($next) { $b = $words | Where-Object { $_.x -lt $next.x -and $next.x - $_.x -lt $u * .16 -and [Math]::Abs($_.y - $next.y) -lt $_.h -and $_.t -match '^[\d,.]+$' } | Sort-Object x | Select-Object -Last 1
     if ($b) { $s.balance = ConvertTo-Number $b.t } }
@@ -66,7 +66,10 @@ function Read-Game($words) {
     # Read only inside the box: long text wraps onto a second line, and words from the page behind it got mixed in.
     $s.boxText = $all; $ct = $words | Where-Object { $a = $_; $_.t -eq 'Confirm' -and ($words | Where-Object { $_.t -eq 'Purchase' -and [Math]::Abs($_.y - $a.y) -lt $u * .01 -and $_.x -gt $a.x -and $_.x - $a.x -lt $u * .12 }) } | Select-Object -First 1
     $cb = if ($ct) { $words | Where-Object { $_.t -eq 'Confirm' -and $_.y - $ct.y -gt $u * .06 -and [Math]::Abs($_.x - $ct.x) -lt $u * .2 } | Sort-Object y | Select-Object -First 1 }
-    if ($cb) { $s.boxText = Join-Words ($words | Where-Object { $_.y -gt $ct.y + $u * .02 -and $_.y -lt $cb.y - $u * .015 -and $_.x -gt $ct.x - $u * .012 -and $_.x + $_.w -lt $ct.x + $u * .365 }) }
+    # The box isn't the same size next to the menu on every screen (on a laptop it's much wider), so measure it by its own buttons.
+    if ($cb) { $mid = $cb.x + $cb.w / 2; $ca = $words | Where-Object { $_.t -eq 'Cancel' -and [Math]::Abs($_.y - $cb.y) -lt $u * .02 -and $_.x -gt $cb.x } | Select-Object -First 1
+      $s.boxRight = $u * .02 + $(if ($ca) { $ca.x + $ca.w / 2 + $mid - $ct.x } else { $ct.x + ($mid - $ct.x) * 3.8 }); $script:boxWide = $s.boxRight - $ct.x + $u * .012
+      $s.boxText = Join-Words ($words | Where-Object { $_.y -gt $ct.y + $u * .02 -and $_.y -lt $cb.y - $u * .015 -and $_.x -gt $ct.x - $u * .012 -and $_.x + $_.w -lt $s.boxRight }) }
     if ($s.boxText -match 'Buy ([\dlI|O,]+)\s?x (.+?) for ([\d,.]+) Credits') { $s.dialog = [pscustomobject]@{ qty=[int](($Matches[1] -replace '[lI|]','1' -replace 'O','0') -replace ',',''); name=$Matches[2]; price=ConvertTo-Number $Matches[3] } }
     else { $s.dialog = Read-BoxText $s.boxText }
     if ($s.dialog -and $script:boxWant) { $d2 = Read-BoxText $s.boxText; if ($d2 -and $d2.name -eq $script:boxWant.name) { $s.dialog = $d2 } }
@@ -75,11 +78,15 @@ function Read-Game($words) {
     $cs = @($words | Where-Object t -eq 'Confirm' | Sort-Object y)
     if ($cs.Count -ge 2 -and $cs[-1].y - $cs[0].y -gt $u * .06) { $s.confirm = $cs[-1]; $s.boxOpen = $true }
     $s.cancel = $words | Where-Object t -eq 'Cancel' | Select-Object -First 1
-    if (!$s.cancel -and $s.confirm) { $s.cancel = [pscustomobject]@{ t='Cancel'; x=$s.confirm.x + $u * .154; y=$s.confirm.y; w=$s.confirm.w; h=$s.confirm.h } }
+    if (!$s.cancel -and $s.confirm) { $s.cancel = [pscustomobject]@{ t='Cancel'; x=$s.confirm.x + $(if ($ct -and $s.confirm.x -gt $ct.x) { ($s.confirm.x + $s.confirm.w / 2 - $ct.x) * 1.65 } else { $u * .154 }); y=$s.confirm.y; w=$s.confirm.w; h=$s.confirm.h } }
   }
   if ($all -match 'Purchase Complete|You got ') { $s.done = $true; $s.close = $words | Where-Object t -eq 'Close' | Select-Object -Last 1 }
 
   $buy = $words | Where-Object { $_.t -eq 'Buy' -and $_.y -gt $hy } | Where-Object { $b = $_; $words | Where-Object { $_.t -eq 'Now' -and [Math]::Abs($_.y - $b.y) -lt $_.h -and $_.x -gt $b.x -and $_.x - $b.x -lt $u * .1 } } | Select-Object -First 1
+  if ($all -match 'You own ([\dOoIl|]{1,5}) of this') { $s.own = ConvertTo-Digits $Matches[1] }
+  # The Buy button says "Buying..." while the game is still working on it, which can take many seconds when it lags.
+  $s.busy = !$buy -and [bool]($words | Where-Object { $_.t -match '^Buying' -and $_.y -gt $hy + $u * .15 -and $_.x -gt $hx + $u * .15 -and $_.x -lt $hx + $u * .45 })
+  $s.gone = !$buy -and !$s.busy -and [bool]$s.back -and $all -match 'Sold out[!l1]'
   if (!$buy -and $s.back -and $all -match 'You can buy [0Oo] more') { $s.maxed = $true }   # you already own the most allowed: the game hides the Buy button
   if ($buy) { $s.buy = $buy
     # Proof the item is still sold by the game itself, not by a reseller.
