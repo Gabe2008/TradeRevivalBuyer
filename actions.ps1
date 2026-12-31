@@ -21,10 +21,12 @@ function Test-Stop {
   # Writes down any time the bot was too busy to listen, so a freeze can be tracked down.
   if ($Away) { if ($script:lastLook -and $script:lastLook.Elapsed.TotalSeconds -gt 4) { $busy = [Math]::Round($script:lastLook.Elapsed.TotalSeconds, 1); $script:lastLook = $null; Step 'x'; Say "(Was busy for $busy seconds: $($script:slowName) took $([Math]::Round($script:slowMs / 1000, 1)).)" DarkGray }
     $script:lastLook = [Diagnostics.Stopwatch]::StartNew(); Step 'after listening'; $script:slowMs = 0 }
-  if ($Away) { if ([TR.Win]::LastInput() -ne $script:mine -and [TR.Win]::IdleSeconds() -lt 1) { $script:userAt = Get-Date }; Send-Beat }
+  if ($Away) { if (!(Test-Mine) -and [TR.Win]::IdleSeconds() -lt 1) { $script:userAt = Get-Date }; Send-Beat }
   if ([TR.Win]::GetAsyncKeyState(0x77) -ne 0) { Say 'F8 pressed, stopped.' Yellow; exit 88 }
-  Test-BetKey; Test-Session }
-function Pause-Ms($ms) { $e = [Environment]::TickCount + $ms; while ([Environment]::TickCount -lt $e) { Test-Stop; Start-Sleep -Milliseconds 40 } }
+  Test-BetKey; Test-Session; if ($script:flashOn) { Watch-Feed; Step-Flash; if (!$script:hands) { Test-Abort } } }
+function Pause-Ms($ms) { $e = [Environment]::TickCount + $ms; while ([Environment]::TickCount -lt $e) { Test-Stop; Start-Sleep -Milliseconds $(if ($script:flashOn) { 15 } else { 40 }) } }
+# Was the last thing the mouse or keyboard did the bot's own? Windows can note the bot's click a moment late, and on some PCs that made it think you were at the PC all the time.
+function Test-Mine { [Math]::Abs([long][TR.Win]::LastInput() - [long]$script:mine) -le 250 }
 # Where the menu is: it can be dragged, and it sits differently on other screens. Starts with the usual spot, then follows the menu.
 $script:menu = @{ size=''; box=$null; u=0; wideAt=[datetime]::MinValue }
 function Get-Usual($b) { New-Object System.Drawing.Rectangle ([int]($b.Width * .16)), 0, ([int]($b.Width * .62)), ([int]($b.Height * .78)) }
@@ -147,14 +149,14 @@ function Close-Popup {
     Pause-Ms 250 }
 }
 function Set-Front($h) {
-  for ($i = 0; $i -lt 5 -and [TR.Win]::GetForegroundWindow() -ne $h; $i++) { [TR.Win]::TapAlt(); [void][TR.Win]::SetForegroundWindow($h); Pause-Ms 150 }
+  for ($i = 0; $i -lt 5 -and [TR.Win]::GetForegroundWindow() -ne $h; $i++) { if ($i -ne 1) { [TR.Win]::TapAlt() }; if ($i) { [TR.Win]::ForceFront($h) } else { [void][TR.Win]::SetForegroundWindow($h) }; $e = [Environment]::TickCount + 150; while ([Environment]::TickCount -lt $e -and [TR.Win]::GetForegroundWindow() -ne $h) { Start-Sleep -Milliseconds 10 } }
   [TR.Win]::GetForegroundWindow() -eq $h
 }
 function Click-At($x, $y) { $was = $script:hands; $script:hands = $true; try { Click-Now $x $y } finally { $script:hands = $was } }
 function Click-Now($x, $y) {
-  Test-Stop; if (!$script:online) { return $false }
+  Test-Stop; if ($script:flashOn) { Test-Abort }; if (!$script:online) { return $false }
   $h = Get-GameWindow
-  if (!$h -or !(Set-Front $h)) { Say "Couldn't bring Roblox to the front, so nothing was clicked." Red; return $false }
+  if (!$h -or !(Set-Front $h)) { if (!$script:frontAt -or ((Get-Date) - $script:frontAt).TotalMinutes -gt 2) { $script:frontAt = Get-Date; Say "Couldn't bring Roblox to the front, so nothing was clicked. If the screen is locked or a window that runs as administrator is open, that blocks me. Clicking on Roblox once helps." Red }; return $false }
   $o = [TR.Win]::Origin($h); $px = [int]($o.X + $x); $py = [int]($o.Y + $y); [TR.Win]::SlideTo($px, $py); Pause-Ms 40
   # Never click anything but the game: if another window covers this spot, lift the game above it or don't click.
   if ([TR.Win]::TopAt($px, $py) -ne $h) { [TR.Win]::Raise($h); Start-Sleep -Milliseconds 120
@@ -198,7 +200,7 @@ function Get-Tab($s, [string]$name) {
 }
 # Refresh = close the catalog, open it again, and make sure it's on the right tab and sorted by Newest.
 function Open-Newest {
-  $same = $script:tabNow -eq $script:tab -and $null -ne $script:mine -and [TR.Win]::LastInput() -eq $script:mine; $script:tabNow = ''
+  $same = $script:tabNow -eq $script:tab -and $null -ne $script:mine -and (Test-Mine); $script:tabNow = ''
   $s = Get-Quick; if (!$s) { return }
   # A box left open covers everything, so close it first (never with Confirm).
   if ($s.dialog -or $s.done -or $s.cancel -or $s.dim) { if ($s.done -and $s.close) { [void](Click-Word $s.close) } elseif ($s.cancel) { [void](Click-Word $s.cancel) } else { Close-Popup }
@@ -279,7 +281,7 @@ function Wait-Result($page, [int]$n) {
       if ($q.done) { return $q }
       # You own more of it than before: it worked, whatever the pop-up says.
       if ($null -ne $page.own -and $null -ne $q.own -and $q.own -gt $page.own -and $q.own -le $page.own + $n) { $q.done = $true; return $q }
-      if ($q.busy) { $end = 20000; $calm = $null }
+      if ($q.busy) { $end = 20000; $calm = $null; if (!$script:flashing -and $script:queue -and $script:queue.Count -and $ms -gt 1500) { return $q } }   # another drop is waiting
       elseif ($q.boxOpen) { $calm = $null; if (!$again -and $ms -gt 1500) { $again = $true; [void](Click-Word $q.confirm) } }   # the click got lost
       elseif ($q.dim) { $calm = $null; if (++$blur -ge 4) { return $q } }   # some other message, like "failed"
       else { $blur = 0; if ($null -eq $calm) { $calm = $ms }; if (($q.gone -and $ms - $calm -gt 800) -or ($q.buy -and $ms - $calm -gt 3000)) { return $q } } }
@@ -389,14 +391,18 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
 # Buys a drop, then goes again on the same page until your credits, the limit or the stock runs out (one purchase only holds so many).
 function Buy-Drop($d, [bool]$one) {
   $script:buying = $true; $script:oneMore = $false; $script:onSale = $false
-  try { $r = Buy-Item $d $true $one; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; $clock2 = [Diagnostics.Stopwatch]::StartNew()
+  try { $quick = if ($d.flash) { $d.flash } elseif ($script:flashOn -and !$one -and !$d.here) { Invoke-Flash $d } else { '' }
+    if ($quick -eq 'skipped') { return 'skipped' }
+    if ($quick -eq 'bought') { $script:more = $true; $r = 'bought' } else { $r = Buy-Item $d $true $one }; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; $clock2 = [Diagnostics.Stopwatch]::StartNew()
     # Buying singles: one that fails doesn't end it. Open the item fresh and carry on, up to 3 misses in a row.
     $again = !$one -and (($script:singles[$k] -and $r -eq 'failed') -or $r -eq 'unsure' -or ($r -eq 'nosale' -and $script:onSale))   # still for sale: try again right here
     if (!$got -and !$again) { Save-DropShot $d.name; return $r }
     for ($i = 0; $i -lt $(if ($script:singles[$k] -or $script:resets[$k] -or $script:typeFails -ge 2) { 120 } else { 25 }) -and $clock2.Elapsed.TotalSeconds -lt 150 -and ($script:more -or $again) -and $script:online; $i++) {
-      $q = if (!$again) { Wait-State { param($q) $q.buy -and $q.title -and !$q.dialog -and !$q.done -and !$q.dim } 1500 }
+      if ($script:queue -and $script:queue.Count) { Invoke-Queue; $again = $true }   # another drop was just announced: 1 of that first, then back to this one
+      $q = if (!$again) { Wait-State { param($q) (($q.buy -and $q.title) -or $q.maxed -or $q.gone) -and !$q.dialog -and !$q.done -and !$q.dim } 1500 }
+      if ($q -and !$q.buy) { if ($q.gone -and !$q.maxed) { Say "$($d.name) is sold out now." Yellow }; break }
       if ($q -and (Test-Title $q.title $d.name)) { $c2 = [pscustomobject]@{ name=$d.name; price=$null; here=$q } }
-      else { Open-Newest; $q = Get-State; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
+      else { Open-Newest; $q = Wait-State { param($q) @($q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) }).Count } 2500; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
       if (!$c2) { break }; $r2 = Buy-Item $c2 $true; $again = $false
       if ($r2 -eq 'bought') { $got = $true; $miss = 0 } elseif ($r2 -in 'failed', 'unsure', 'nosale' -and ++$miss -lt 3) { $again = $true } else { if (!$got) { $r = $r2 }; break } }
     if ($got) { 'bought' } else { Save-DropShot $d.name; $r } } finally { $script:buying = $false }

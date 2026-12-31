@@ -7,7 +7,7 @@ $old = $all | Where-Object { $_.Name -in 'powershell.exe', 'cmd.exe', 'conhost.e
   $_.CommandLine.IndexOf("$PSScriptRoot\", [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $_.CommandLine -match $mine }
 foreach ($o in $old) { Stop-Process -Id $o.ProcessId -Force -ErrorAction SilentlyContinue }
 # Opens the bot's window and makes sure it stays open. If it doesn't, try the plain way, and otherwise say why instead of just disappearing.
-$need = 'run.cmd', 'away.ps1', 'buyer.ps1', 'screen.ps1', 'game.ps1', 'session.ps1', 'rejoin.ps1', 'actions.ps1', 'snipe.ps1', 'swords.ps1', 'invest.ps1', 'fights.ps1', 'bets.ps1', 'duels.ps1', 'betwatch.ps1', 'settings.json'
+$need = 'run.cmd', 'away.ps1', 'buyer.ps1', 'screen.ps1', 'game.ps1', 'session.ps1', 'rejoin.ps1', 'actions.ps1', 'snipe.ps1', 'swords.ps1', 'fast.ps1', 'invest.ps1', 'fights.ps1', 'bets.ps1', 'duels.ps1', 'betwatch.ps1', 'settings.json'
 $gone = @($need | Where-Object { !(Test-Path -LiteralPath "$PSScriptRoot\$_") })
 if ($gone.Count) { Write-Host "`n  These files are missing: $($gone -join ', ')`n  Unzip the whole TradeRevivalBuyer.zip again. If they disappear again, your antivirus is removing them." -ForegroundColor Yellow; exit 1 }
 Write-Host "`n  Starting the bot..." -ForegroundColor Cyan

@@ -82,7 +82,8 @@ function Read-Game($words) {
   }
   if ($all -match 'Purchase Complete|You got ') { $s.done = $true; $s.close = $words | Where-Object t -eq 'Close' | Select-Object -Last 1 }
 
-  $buy = $words | Where-Object { $_.t -eq 'Buy' -and $_.y -gt $hy } | Where-Object { $b = $_; $words | Where-Object { $_.t -eq 'Now' -and [Math]::Abs($_.y - $b.y) -lt $_.h -and $_.x -gt $b.x -and $_.x - $b.x -lt $u * .1 } } | Select-Object -First 1
+  # The button is always at the same spot across: a description saying "Buy it now or walk de plank!" isn't it.
+  $buy = $words | Where-Object { $_.t -ceq 'Buy' -and $_.y -gt $hy -and $_.x -gt $hx + $u * .2 -and $_.x -lt $hx + $u * .34 } | Where-Object { $b = $_; $words | Where-Object { $_.t -ceq 'Now' -and [Math]::Abs($_.y - $b.y) -lt $_.h -and $_.x -gt $b.x -and $_.x - $b.x -lt $u * .06 } } | Select-Object -Last 1
   if ($all -match 'You own ([\dOoIl|]{1,5}) of this') { $s.own = ConvertTo-Digits $Matches[1] }
   # The Buy button says "Buying..." while the game is still working on it, which can take many seconds when it lags.
   $s.busy = !$buy -and [bool]($words | Where-Object { $_.t -match '^Buying' -and $_.y -gt $hy + $u * .15 -and $_.x -gt $hx + $u * .15 -and $_.x -lt $hx + $u * .45 })
@@ -102,7 +103,7 @@ function Read-Game($words) {
     $q = $words | Where-Object { $_.t -match '^Qty' -and [Math]::Abs($_.y - $buy.y) -lt $u * .02 } | Select-Object -First 1
     if ($q) { $s.qtyBox = [pscustomobject]@{ t='Qty'; x=$q.x + $u * .085; y=$q.y; w=$u * .012; h=$q.h } }
     elseif ($s.buy -and $s.canBuy -gt 1) { $s.qtyBox = [pscustomobject]@{ t='Qty'; x=$s.buy.x + $u * .2805; y=$s.buy.y; w=$u * .012; h=$s.buy.h } }   # label unread: it sits a fixed distance from Buy Now
-    $col = $words | Where-Object { $_.x -ge $buy.x - $u * .09 -and $_.x -lt $buy.x + $u * .4 }
+    $col = $words | Where-Object { $_.x -ge $hx + $u * .17 -and $_.x -lt $hx + $u * .69 }
     $p = $col | Where-Object { $d = $buy.y - $_.y; $d -gt $u * .02 -and $d -lt $u * .07 -and $_.t -match '^\D{0,3}\d[\d,.]*$' } | Select-Object -Last 1
     if ($p) { $s.price = ConvertTo-Number $p.t }
     # The title sits between "Back to Catalog" and the grey "Hat | Limited U | ..." line.

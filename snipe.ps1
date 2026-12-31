@@ -79,6 +79,7 @@ function Open-Steal($f) {
 function Find-NewsDrop([System.Drawing.Bitmap]$b) {
   if ($script:feedDrop -or !@($known).Count) { return }
   $news = @(Get-News $b); if ($cfg) { Find-Steal (Read-Feed $script:newsLast $script:newsK) }
+  if ($script:flashOn) { Add-News $news; return }
   foreach ($x in $news) { $nm = $x.name
     if ((Get-Key $nm).Length -lt 2 -or (Test-In $nm $script:newsTried.Values) -or (Test-In $nm $handled) -or (Test-In $nm $known) -or (@($known) + @($handled) | Where-Object { $_ -and (Test-CutName $_ $nm) })) { continue }
     $script:feedDrop = $x; return }
@@ -160,7 +161,7 @@ function Wait-Page([string]$name, $ms = 4500) {
   $e = [Environment]::TickCount + $ms; $prev = ''; $last = $null
   do { $r = Get-ItemPage
     if ($r -and $r.title) { $last = $r
-      if ($r.rows.Count -and (Test-Title $r.title $name) -and (Test-Steal $r.rows[0].price $r.rap $script:cfg)) { return $r }   # no time to lose: the confirm box gets checked anyway
+      if ($r.rows.Count -and (Test-Title $r.title $name) -and (Test-Steal $r.rows[0].price $r.rap $script:cfg)) { return $r }   # no time to lose
       $full = $r.rap -and $r.best -and $r.rows.Count -and $r.rows[0].price -eq $r.best -and (Test-Title $r.title $name)
       $now = "$($r.title)|$($r.rap)|$($r.best)|$(@($r.rows | ForEach-Object price) -join ',')"
       if ($full -and $now -eq $prev) { return $r }; $prev = $now }
@@ -198,10 +199,11 @@ function Find-CatalogDeal($cfg, $post) {
 }
 function Get-Rap([string]$name) { foreach ($k in $script:raps.Keys) { if ((Test-Same $k $name) -or (Test-CutName $name $k)) { return $script:raps[$k] } } }
 
-function Invoke-Snipe([scriptblock]$open, [string]$name, $cfg) {
+function Invoke-Snipe([scriptblock]$open, [string]$name, $cfg) { try { Invoke-SnipeNow $open $name $cfg } finally { $script:noBreak = $false } }
+function Invoke-SnipeNow([scriptblock]$open, [string]$name, $cfg) {
   if (!(& $open)) { return 'failed' }
   $got = 0
-  for ($i = 0; $i -lt 5; $i++) {
+  for ($i = 0; $i -lt 5; $i++) { $script:noBreak = $false
     $r = Wait-Page $name; if (!$r) { return $(if ($got) { 'bought' } else { 'failed' }) }
     if ($r.rap) { $script:raps[$r.title] = $r.rap }
     if (!(Test-Title $r.title $name)) { Say "Opened '$($r.title)' instead of '$name', leaving it." Yellow; return 'failed' }
@@ -215,7 +217,8 @@ function Invoke-Snipe([scriptblock]$open, [string]$name, $cfg) {
     if ($cfg.PracticeMode) { Say "PRACTICE: would have $(if ($inv) { 'invested in' } else { 'sniped' }) $($r.title) for $p (RAP $($r.rap))." Cyan; return 'pass' }
     if (!$steal) { $again = Get-ItemPage; if (!$again -or $again.rows.Count -lt 1 -or $again.rows[0].price -ne $p -or $again.best -ne $p) { continue } }   # must read the same twice
     if ($inv) { Say "INVESTING in $($r.title): $p, RAP $($r.rap), up $([Math]::Round(((Get-Trend $r.title).growth - 1) * 100))% while I watched, $($r.copies) copies exist. Buying." Green } else { Say "DEAL: $($r.title) for $p, RAP $($r.rap). Buying." Green }
-    if (!(Click-Word $r.rows[0].buy)) { return 'failed' }
+    $script:noBreak = $true   # don't walk away from a half-done purchase
+    if (!(Click-Word $r.rows[0].buy)) { return 'failed' }   # this buys at once, without a confirm box: never click it twice
     $e = [Environment]::TickCount + 4000; $b = $null
     do { Pause-Ms 80; $b = Get-ResaleBox } while (!($b -and ($b.done -or ($b.box -and $b.confirm))) -and [Environment]::TickCount -lt $e)
     if ($b -and $b.box -and !$b.done) {

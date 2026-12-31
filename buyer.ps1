@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $cfg = Get-Content "$PSScriptRoot\settings.json" -Raw | ConvertFrom-Json
 $script:sayFile = "$PSScriptRoot\log.txt"; $script:mine = 0
 function Say($m, $color = 'Gray') { $l = "$(Get-Date -Format 'HH:mm:ss')  $m"; Write-Host $l -ForegroundColor $color; try { Add-Content $script:sayFile $l -Encoding UTF8 } catch { } }
-. "$PSScriptRoot\session.ps1"; . "$PSScriptRoot\rejoin.ps1"; . "$PSScriptRoot\actions.ps1"; . "$PSScriptRoot\snipe.ps1"; . "$PSScriptRoot\swords.ps1"; . "$PSScriptRoot\fights.ps1"; . "$PSScriptRoot\bets.ps1"
+. "$PSScriptRoot\session.ps1"; . "$PSScriptRoot\rejoin.ps1"; . "$PSScriptRoot\actions.ps1"; . "$PSScriptRoot\snipe.ps1"; . "$PSScriptRoot\swords.ps1"; . "$PSScriptRoot\fast.ps1"; . "$PSScriptRoot\fights.ps1"; . "$PSScriptRoot\bets.ps1"
 if (!$Away) { [void][TR.Win]::GetAsyncKeyState(0x77) }; foreach ($k in 0x75, 0x76) { [void][TR.Win]::GetAsyncKeyState($k) }   # forget keys pressed before this started
 if (!$WatchOnlySeconds) { try { Move-ToSecondMonitor } catch { } }
 Start-Session
@@ -32,13 +32,16 @@ Say "Watching for drops. $(if ($cfg.PracticeMode) { 'PRACTICE MODE: nothing will
 Remove-Item "$PSScriptRoot\bet-offer.json" -ErrorAction SilentlyContinue
 if ($cfg.TrackFights) { Start-Process powershell.exe -NoNewWindow -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\duels.ps1`" -ParentId $PID"
   Start-Process powershell.exe -NoNewWindow -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\betwatch.ps1`" -ParentId $PID" }
-$script:betsOn = !$WatchOnlySeconds -and $cfg.TrackFights; if ($script:betsOn) { $script:whileReading = { Test-BetKey } }
+$script:betsOn = !$WatchOnlySeconds -and $cfg.TrackFights; if ($script:betsOn) { $script:whileReading = { Test-BetKey; Watch-Feed; Step-Flash } }
 $known = @(); $front = @(); $handled = @(); $pending = @{}; $told = @{}; $post = $null; $postTry = $null; $fastUntil = Get-Date; $warmUntil = Get-Date; $saved = ''
 $mem = "$PSScriptRoot\known.json"   # restarted within 10 minutes: remember what was already there, so a drop in between still counts as new
 if ((Test-Path $mem) -and (Get-Item $mem).LastWriteTime -gt (Get-Date).AddMinutes($(if ($Away) { -360 } else { -10 }))) { try { $m = Get-Content $mem -Raw -Encoding UTF8 | ConvertFrom-Json; $known = @($m.known); $front = @($m.front); $handled = @($m.handled | Where-Object { $_ }); $script:swKnown = @($m.swords | Where-Object { $_ }); $script:swFront = @($m.swordFront | Where-Object { $_ }); Say "Picking up where it left off ($($known.Count) items already known)." } catch { $known = @(); $front = @() } }
 $script:watchNews = !$WatchOnlySeconds; $scanAt = Get-Date; $topAt = [datetime]::MinValue; $lastRefresh = Get-Date; $blind = 0; $noDiscord = $false; $start = Get-Date; $lastJump = Get-Date
-while ($true) {
-  Test-Stop
+$script:flashOn = !$WatchOnlySeconds -and !$cfg.PracticeMode; if ($script:flashOn -and !$script:betsOn) { $script:whileReading = { Watch-Feed; Step-Flash } }
+# Get going right away, even though you just touched the mouse to start this.
+$fastUntil = (Get-Date).AddSeconds(20); $lastRefresh = [datetime]::MinValue; $busyAt = $null; $gh = Get-GameWindow; if (!$WatchOnlySeconds -and $gh -and [TR.Win]::IsIconic($gh)) { [void][TR.Win]::ShowWindow($gh, 9) }
+while ($true) { try {
+  $script:canAbort = $true; Test-Stop
   if ($WatchOnlySeconds -and ((Get-Date) - $start).TotalSeconds -gt $WatchOnlySeconds) { Say 'Watch test finished.'; break }
   if (!$script:online) {
     if (Wait-Back) { Say 'Back in the game. Opening the catalog and looking for new items.' Cyan; $fastUntil = (Get-Date).AddMinutes(3); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue; $pending = @{}; $told = @{}; $blind = 0; $lastJump = Get-Date; $allNewAt = $null; $listAt = Get-Date; Reset-Rejoin; $script:noticeAt = $null; $script:tabNow = '' }
@@ -47,6 +50,17 @@ while ($true) {
       if ($gone -gt 15) { Stop-Program "Couldn't get back into the game for 15 minutes." }
       if ($gone -gt 2 -and !$told['away']) { $told['away'] = 1; Say "Still not back in. If Roblox is waiting on you, or the Trade Revival menu is closed, take a look." Red; [Console]::Beep(500, 700) }
       Pause-Ms 800; continue } }
+  # The News Feed announced something new: open it straight from there, without waiting for the catalog.
+  if (!$script:feedDrop -and $script:after.Count) { $script:feedDrop = $script:after[0]; $script:after.RemoveAt(0) }
+  if ($script:feedDrop) { $f = $script:feedDrop; $script:feedDrop = $null; $k = Get-Key $f.name; $script:newsTried[$k] = $f.name
+    if (!$f.flash) { Say "NEW DROP (News Feed): $($f.name), $(if ($f.price) { $f.price } else { 'unknown' }) credits" Green }
+    $why = if (!$f.flash) { Get-DropSkip $f.price $s $cfg }; $r = 'skipped'   # credits not read just now: never a reason to skip a drop
+    if ($why) { Say "Skipped: $why" Yellow }
+    elseif ($cfg.PracticeMode) { Say "PRACTICE: would have tried to buy $($f.name)." Cyan }
+    else { if ($f.price) { $script:boxPrice[$k] = $f.price }; $r = Buy-Drop ([pscustomobject]@{ name=$f.name; price=$null; feed=$true; flash=$f.flash }) $false; $fastUntil = (Get-Date).AddSeconds(60) }
+    [Console]::Beep(900, 200); $pending = @{}
+    if ($r -in 'failed', 'nosale') { $pending[$k] = 1; $script:swordAt = [datetime]::MinValue } else { $known = @($f.name) + $known; $handled = @($f.name) + $handled }
+    Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date; continue }
   # A "server resets in..." popup is up: only watch and jump until it's over.
   if ($Away) { $n = Get-NoticeState (Get-Date)
     if ($n -eq 'over') { Say 'The reset popup is gone. Looking for new items.' Cyan; $fastUntil = (Get-Date).AddMinutes(3); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue; $pending = @{} }
@@ -60,7 +74,8 @@ while ($true) {
     elseif ($isNew -or $script:postHit) { $script:postHit = $false; Say "New message in #item-drops ($(($p -split '\|')[0])). Checking the catalog fast." Cyan; $post = $p; $script:swordAt = (Get-Date).AddSeconds(-7); $fastUntil = (Get-Date).AddSeconds(90); $warmUntil = (Get-Date).AddMinutes(10); $lastRefresh = [datetime]::MinValue } }
 
   $fast = (Get-Date) -lt $fastUntil; $warm = (Get-Date) -lt $warmUntil; $every = if ($fast) { 3 } elseif ($warm) { 10 } else { [Math]::Max(4, $cfg.RefreshSeconds) }
-  $idle = [TR.Win]::LastInput() -eq $script:mine -or [TR.Win]::IdleSeconds() -gt 20
+  $idle = (Test-Mine) -or [TR.Win]::IdleSeconds() -gt 6
+  if ($idle) { $busyAt = $null } elseif (!$busyAt) { $busyAt = Get-Date } elseif (((Get-Date) - $busyAt).TotalSeconds -gt 25 -and !$told['busy']) { $told['busy'] = 1; Say "You're using the mouse or keyboard, so I'm only watching. New drops still get bought right away. The rest goes on once you let go for 6 seconds." Cyan }
   if (!$WatchOnlySeconds -and ((Get-Date) - $lastRefresh).TotalSeconds -gt $(if ($idle) { $every } else { 15 }) -and !$pending.Count -and ($fast -or $idle)) { Open-Newest; $lastRefresh = Get-Date }
 
   if (!$WatchOnlySeconds -and !$fast -and (Test-JumpDue ((Get-Date) - $lastJump).TotalMinutes $idle $cfg.JumpEveryMinutes)) {
@@ -73,16 +88,6 @@ while ($true) {
       if (((Get-Date) - $blindAt).TotalMinutes -gt 6 -and (Get-UserGone) -gt 5 -and !$script:noticeAt) { Set-Offline "Couldn't see the Trade Revival menu for 6 minutes." } }
     Pause-Ms 1000; continue }
   $blind = 0
-  # The News Feed announced something new: open it straight from there, without waiting for the catalog.
-  if ($script:feedDrop) { $f = $script:feedDrop; $script:feedDrop = $null; $k = Get-Key $f.name; $script:newsTried[$k] = $f.name
-    Say "NEW DROP (News Feed): $($f.name), $(if ($f.price) { $f.price } else { 'unknown' }) credits" Green
-    $why = Get-DropSkip $f.price $s $cfg; $r = 'skipped'   # credits not read just now: never a reason to skip a drop
-    if ($why) { Say "Skipped: $why" Yellow }
-    elseif ($cfg.PracticeMode) { Say "PRACTICE: would have tried to buy $($f.name)." Cyan }
-    else { if ($f.price) { $script:boxPrice[$k] = $f.price }; $r = Buy-Drop ([pscustomobject]@{ name=$f.name; price=$null; feed=$true }) $false; $fastUntil = (Get-Date).AddSeconds(60) }
-    [Console]::Beep(900, 200); $pending = @{}
-    if ($r -in 'failed', 'nosale') { $pending[$k] = 1; $script:swordAt = [datetime]::MinValue } else { $known = @($f.name) + $known; $handled = @($f.name) + $handled }
-    Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date; continue }
   # Someone listed something for next to nothing: go for it before anyone else does.
   if ($script:feedSteal) { $f = $script:feedSteal; $script:feedSteal = $null
     if (!$WatchOnlySeconds) { Say "STEAL: $($f.name) is listed for $($f.price). Going for it." Green; [Console]::Beep(1500, 200)
@@ -141,4 +146,5 @@ while ($true) {
   elseif (!$WatchOnlySeconds -and !$fast -and $idle -and $script:online -and $s.newest -and $cfg.FairBuyPercentOfRAP -gt 0 -and !$pending.Count -and (Get-Date) -gt $scanAt) {
     $script:scanAgain = $false; $did = Find-CatalogDeal $cfg $post; $scanAt = (Get-Date).AddMinutes($(if ($script:scanAgain) { 10 } else { 20 })); if ($did) { Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date } }
   Pause-Ms $(if ($pending.Count) { 0 } elseif ($fast) { 100 } else { 300 })
+  } catch { if ("$($_.Exception.Message)" -ne 'FLASH') { throw }; $script:hands = $false; $script:quick = $false; $script:tab = 'All Items'; $pending = @{}; $lastRefresh = [datetime]::MinValue; $listAt = Get-Date }   # just bought something the quick way: start over
 }

@@ -113,6 +113,39 @@ namespace TR {
     return b.Clone(r, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
    }
   }
+  public static PT Size(IntPtr h) { RECT c; GetClientRect(h, out c); PT p; p.X = c.R; p.Y = c.B; return p; }
+  // One part of the window straight off the screen. Null if another window covers it or it isn't on screen.
+  public static Bitmap Grab(IntPtr h, int x, int y, int w, int t) {
+   if (w < 1 || t < 1 || IsIconic(h)) return null; PT o = Origin(h); RECT c; GetClientRect(h, out c); if (x < 0 || y < 0 || x + w > c.R || y + t > c.B) return null;
+   int X = o.X + x, Y = o.Y + y; if (TopAt(X + 1, Y + 1) != h || TopAt(X + w - 1, Y + t - 1) != h || TopAt(X + w / 2, Y + t / 2) != h) return null;
+   Bitmap b = new Bitmap(w, t, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+   try { using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(X, Y, 0, 0, new Size(w, t)); return b; } catch { b.Dispose(); return null; } }
+  static byte[] Bytes(Bitmap b, out int stride) { System.Drawing.Imaging.BitmapData d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+   stride = d.Stride; byte[] a = new byte[stride * b.Height]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a; }
+  // A number that changes when the picture does (skips the outer edge, where the game world can shine through)
+  public static long Mark(Bitmap b) { int s; byte[] a = Bytes(b, out s); long m = 17; int e = b.Width / 12, f = b.Height / 12;
+   for (int y = f; y < b.Height - f; y += 2) for (int x = e; x < b.Width - e; x += 2) { int i = y * s + x * 4; m = unchecked(m * 31 + (a[i] >> 4) * 256 + (a[i + 1] >> 4) * 16 + (a[i + 2] >> 4)); } return m == 0 ? 1 : m; }
+  // The game's green for buttons you can press. "Buying..." is darker, and so is everything behind a pop-up.
+  static bool Green(byte[] a, int i) { return a[i + 2] < 22 && a[i + 1] > 158 && a[i + 1] < 198 && a[i] > 70 && a[i] < 108; }
+  // Middle of the first stretch that is green in all of these columns, or -1
+  public static int GreenRow(Bitmap b, int[] xs, int min) { int s, run = 0; byte[] a = Bytes(b, out s);
+   for (int y = 0; y <= b.Height; y++) { bool ok = y < b.Height; if (ok) foreach (int x in xs) if (x < 0 || x >= b.Width || !Green(a, y * s + x * 4)) { ok = false; break; }
+    if (ok) run++; else { if (run >= min) return y - run / 2 - 1; run = 0; } } return -1; }
+  public static Rectangle GreenBox(Bitmap b) { int s, n = 0, l = 99999, t = 99999, r = -1, m = -1; byte[] a = Bytes(b, out s);
+   for (int y = 0; y < b.Height; y++) { int c = 0, l1 = 99999, r1 = -1; for (int x = 0; x < b.Width; x++) if (Green(a, y * s + x * 4)) { c++; if (x < l1) l1 = x; r1 = x; }
+    if (c > 20 && c > (r1 - l1) * .4) { n++; if (l1 < l) l = l1; if (r1 > r) r = r1; if (y < t) t = y; m = y; } }
+   return n < 6 ? Rectangle.Empty : Rectangle.FromLTRB(l, t, r + 1, m + 1); }
+  // How wide the dark green price is, in pixels. A second proof: "1" can't be a badly read "185,000".
+  public static int InkWidth(Bitmap b) { int s, l = -1, r = -1; byte[] a = Bytes(b, out s); for (int x = 0; x < b.Width; x++) for (int y = 0; y < b.Height; y++) { int i = y * s + x * 4; if (a[i + 1] > a[i + 2] + 45 && a[i + 1] > a[i] + 45) { if (l < 0) l = x; r = x; break; } } return l < 0 ? 0 : r - l + 1; }
+  // A click in about 75 ms. The mouse still really moves there, or the game wouldn't notice.
+  public static void QuickClick(int x, int y) { SetCursorPos(x - 4, y - 3); mouse_event(1, 1, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(14); SetCursorPos(x, y); mouse_event(1, 0, 1, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(24);
+   mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(34); mouse_event(4,0,0,0,UIntPtr.Zero); }
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  // Windows sometimes refuses to bring a window to the front. Borrowing the front window's input gets around that.
+  public static void ForceFront(IntPtr h) { if (IsIconic(h)) ShowWindow(h, 9); uint p; uint a = GetWindowThreadProcessId(GetForegroundWindow(), out p), me = GetCurrentThreadId(); bool on = a != 0 && a != me && AttachThreadInput(me, a, true);
+   BringWindowToTop(h); SetForegroundWindow(h); if (on) AttachThreadInput(me, a, false); }
   public static void Click() { mouse_event(1, 1, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
    mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(50); mouse_event(4,0,0,0,UIntPtr.Zero); }
  }
@@ -143,8 +176,9 @@ function Read-Words([System.Drawing.Bitmap]$bmp, [System.Drawing.Rectangle]$area
   $g = [System.Drawing.Graphics]::FromImage($z); $g.InterpolationMode = 'HighQualityBicubic'
   $g.DrawImage($bmp, (New-Object System.Drawing.Rectangle 0,0,$z.Width,$z.Height), $area, 'Pixel'); $g.Dispose()
   $s = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-  # One reader can only do one read at a time, so a bet placed in the middle of a read uses a second one.
-  $eng = if ($script:reading) { if (!$script:Ocr2) { $script:Ocr2 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }; $script:Ocr2 } else { $script:Ocr }
+  # One reader can only do one read at a time, so a read in the middle of another read (a bet, a new drop) gets its own.
+  $deep = [int]$script:readDeep; if (!$script:readers) { $script:readers = @{} }
+  if ($deep -and !$script:readers[$deep]) { $script:readers[$deep] = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }; $eng = if ($deep) { $script:readers[$deep] } else { $script:Ocr }; $script:readDeep = $deep + 1
   $outer = $script:reading; $script:reading = $true
   try {
     $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStream($s)
@@ -162,7 +196,7 @@ function Read-Words([System.Drawing.Bitmap]$bmp, [System.Drawing.Rectangle]$area
         $rh = [Math]::Max($rh - $rw * [Math]::Abs($sin), $rh * .5)
         $rx = $mx + $dx * $cos - $dy * $sin - $rw / 2; $ry = $my + $dx * $sin + $dy * $cos - $rh / 2 }
       [pscustomobject]@{ t=$w.Text; x=$area.X+$rx/$zoom; y=$area.Y+$ry/$zoom; w=$rw/$zoom; h=$rh/$zoom; line=$n; angle=$deg } } }
-  } finally { $script:reading = $outer; $s.Dispose(); $z.Dispose() }
+  } finally { $script:reading = $outer; $script:readDeep = $deep; $s.Dispose(); $z.Dispose() }
 }
 # Problem pictures are saved small (about 0.2 MB instead of 5).
 function Save-Small([System.Drawing.Bitmap]$b, [string]$path) {
