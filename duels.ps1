@@ -7,7 +7,7 @@ $cfg = Get-Content "$PSScriptRoot\settings.json" -Raw | ConvertFrom-Json;
 $csv = "$PSScriptRoot\duels.csv"
 function Say($m, $color = 'Gray') { $l = "$(Get-Date -Format 'HH:mm:ss')  $m"; Write-Host $l -ForegroundColor $color; try { Add-Content "$PSScriptRoot\fights-log.txt" $l -Encoding UTF8 } catch { } }
 Import-Fights $csv; Save-Ratings "$PSScriptRoot\ratings.txt"
-Say "Fight tracker on: $($script:fighters.Count) fighters on record. When a fight opens I'll beep and show your options." Cyan
+Say "Fight tracker on: $($script:fighters.Count) fighters on record from the last $(Get-FightDays) days. When a fight opens I'll beep and show your options." Cyan
 $script:steps = @(); $script:due = $null; $credSeen = $null; $credLast = $null
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch { }   # the game goes first
 $start = Get-Date; $seenRes = @{}; $live = @{}
@@ -24,6 +24,7 @@ function Add-Result($win, $lose) {
 }
 while (!$Seconds -or ((Get-Date) - $start).TotalSeconds -lt $Seconds) {
   if ($ParentId -and !(Get-Process -Id $ParentId -ErrorAction SilentlyContinue)) { exit }
+  if (Test-FightsOld) { Import-Fights $csv; Save-Ratings "$PSScriptRoot\ratings.txt" }
   $h = Get-GameWindow; $b = if ($h -and ![TR.Win]::IsIconic($h)) { [TR.Win]::Capture($h) }
   if (!$b) { Start-Sleep 3; continue }
   try { $W = $b.Width; $H1 = $b.Height; $words = @(Read-Words $b (New-Object System.Drawing.Rectangle 0, 0, $W, $H1) $(if ($W -lt 2400) { 2 } else { 1 }))

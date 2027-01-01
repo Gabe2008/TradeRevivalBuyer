@@ -20,5 +20,7 @@ GOOD TO KNOW
 - Don't use the laptop for other things while it runs. It needs the mouse to buy.
 - Lower the game's graphics if the laptop is slow. That also makes buying faster.
 - F6 bets on a random fighter, F7 bets on the best guess, F8 stops everything.
-- Fight records and prices learned so far are included. After that, each PC learns on its own.
+- The last week of fights is included, so F7 has something to start with. Prices it learns on its own.
+- Only the last 7 days of fights count, because people trade usernames.
+- Updating: press F8, then extract the new zip over the old folder and replace the files.
 - Spending limits are in settings.json (open it with Notepad).

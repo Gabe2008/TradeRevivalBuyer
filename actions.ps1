@@ -310,7 +310,8 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
   if (!(Test-InStock $s)) { Say "NOT buying $($card.name): its page doesn't prove it's in stock (sold out or resale)." Yellow; if ($s.pageLeft -eq 0 -or ($s.soldOut -and $null -eq $s.pageLeft)) { return 'skipped' }; return 'failed' }
   if ($card.price -and $card.price -ne $s.price) { Say "The catalog said $($card.price) but the page says $($s.price), so I'm going by the confirm box." Yellow; $s.price = $null }
   $bk = Get-Key $card.name; if ($script:boxOnly.ContainsKey($bk)) { $s.price = if ($script:boxOnly[$bk]) { $script:boxOnly[$bk] } }
-  if ($real -and ($known | Where-Object { (Test-Same $_ $card.name) -or (Test-Same $_ $full) })) { Say "NOT buying $($card.name): it isn't new." Yellow; return 'skipped' }
+  # A drop I started on stays a drop until I'm done with it, even if it has joined the list of known items meanwhile.
+  if ($real -and !$script:isDrop[$bk] -and ($known | Where-Object { (Test-Same $_ $card.name) -or (Test-Same $_ $full) })) { Say "NOT buying $($card.name): it isn't new." Yellow; return 'skipped' }
   if ($null -eq $s.balance) { $q = Get-State; if ($q) { $s.balance = $q.balance } }
   # Never lose a drop over that: buy 1 first, and go on only if that worked. The game itself refuses anything you can't afford.
   $guess = $null -eq $s.balance; $first = $guess -and !($script:blindOk[(Get-Key $full)] -and $s.price -and $s.price -le $cfg.DropBigPrice)
@@ -389,8 +390,13 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
   Say "BOUGHT ${n}x $($card.name) for $sum total ($expect each, confirmed after $([Math]::Round($tBox / 1000, 1))s)" Green; [Console]::Beep(1200, 120); 'bought'
 }
 # Buys a drop, then goes again on the same page until your credits, the limit or the stock runs out (one purchase only holds so many).
+$script:isDrop = @{}
+function Add-Drop([string]$name) {
+  $script:isDrop[(Get-Key $name)] = $name
+  if ($script:queue) { foreach ($x in @($script:queue | Where-Object { (Test-Same $_.name $name) -or (Test-CutName $name $_.name) })) { $script:queue.Remove($x) } }   # the same drop, waiting in line a second time
+}
 function Buy-Drop($d, [bool]$one) {
-  $script:buying = $true; $script:oneMore = $false; $script:onSale = $false
+  Add-Drop $d.name; $lost = 0; $script:buying = $true; $script:oneMore = $false; $script:onSale = $false
   try { $quick = if ($d.flash) { $d.flash } elseif ($script:flashOn -and !$one -and !$d.here) { Invoke-Flash $d } else { '' }
     if ($quick -eq 'skipped') { return 'skipped' }
     if ($quick -eq 'bought') { $script:more = $true; $r = 'bought' } else { $r = Buy-Item $d $true $one }; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; $clock2 = [Diagnostics.Stopwatch]::StartNew()
@@ -403,7 +409,7 @@ function Buy-Drop($d, [bool]$one) {
       if ($q -and !$q.buy) { if ($q.gone -and !$q.maxed) { Say "$($d.name) is sold out now." Yellow }; break }
       if ($q -and (Test-Title $q.title $d.name)) { $c2 = [pscustomobject]@{ name=$d.name; price=$null; here=$q } }
       else { Open-Newest; $q = Wait-State { param($q) @($q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) }).Count } 2500; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
-      if (!$c2) { break }; $r2 = Buy-Item $c2 $true; $again = $false
+      if (!$c2) { if ($got -and !$lost++) { $again = $true; continue }; break }; $r2 = Buy-Item $c2 $true; $again = $false
       if ($r2 -eq 'bought') { $got = $true; $miss = 0 } elseif ($r2 -in 'failed', 'unsure', 'nosale' -and ++$miss -lt 3) { $again = $true } else { if (!$got) { $r = $r2 }; break } }
     if ($got) { 'bought' } else { Save-DropShot $d.name; $r } } finally { $script:buying = $false }
 }

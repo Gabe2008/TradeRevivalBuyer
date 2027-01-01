@@ -7,6 +7,8 @@ function Get-WinFast { $t = [Environment]::TickCount; if (!$script:win -or $t - 
 function Get-Part($x, $y, $w, $h) { $g = Get-WinFast; if ($g) { [TR.Win]::Grab($g, [int]$x, [int]$y, [int]$w, [int]$h) } }
 function Get-Mark($x, $y, $w, $h) { $b = Get-Part $x $y $w $h; if (!$b) { return 0 }; try { [TR.Win]::Mark($b) } finally { $b.Dispose() } }
 function Test-NewsNew([string]$nm) {
+  # Already being bought (found in the catalog first, say): the News Feed announcing it too doesn't make it a second drop.
+  if ($script:isDrop.Values | Where-Object { $_ -and ((Test-Same $_ $nm) -or (Test-CutName $_ $nm)) }) { return $false }
   !((Get-Key $nm).Length -lt 2 -or (Test-In $nm $script:newsTried.Values) -or (Test-In $nm $handled) -or (Test-In $nm $known) -or (@($known) + @($handled) | Where-Object { $_ -and (Test-CutName $_ $nm) }))
 }
 # Puts every new drop in line, not just the first: two can be announced back to back.
@@ -81,7 +83,7 @@ function Open-Box($b) { $side = 'L'
 # bought, skipped (against your spending rules), nosale (the game said no), or failed (couldn't do it this way: the careful way takes over).
 function Invoke-Flash($d, [bool]$dry = $false) {
   if (!$script:menu.u -or $null -eq $script:menu.hx) { return 'failed' }
-  $k = Get-Key $d.name; $was = $script:hands, $script:buying; $script:hands = $true; $script:buying = $true; $script:flashing = $true; $t = [Diagnostics.Stopwatch]::StartNew(); $o = $null
+  $k = Get-Key $d.name; if (!$dry) { Add-Drop $d.name }; $was = $script:hands, $script:buying; $script:hands = $true; $script:buying = $true; $script:flashing = $true; $t = [Diagnostics.Stopwatch]::StartNew(); $o = $null
   try { if (Test-DimNow) { Close-Popup }
     $price = if ($d.price) { $d.price } else { $script:boxPrice[$k] }
     $b = Open-Fast { param($slow) if ($d.link) { $l = $d.link; if ($slow) { $l = Find-Link $d; if (!$l) { return $false } }; Click-Fast ($l.x + $l.w / 2) ($l.y + $l.h / 2) $slow } else { Click-Fast $d.cx $d.cy $slow } } 'L'

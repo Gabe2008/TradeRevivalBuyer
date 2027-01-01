@@ -25,6 +25,7 @@
   "InvestMaxOwned": 3,
   "InvestWatchHours": 3,
   "TrackFights": true,
+  "FightDays": 7,
   "BetOver50": 1500,
   "BetOver75": 2000,
   "BetOver90": 3000,

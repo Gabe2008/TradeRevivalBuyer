@@ -115,15 +115,19 @@ function Get-Rating($f) { if ($f.won + $f.lost) { "rating $([Math]::Round((Get-F
 function Save-Ratings($file) {
   $now = Get-Date; $n = 0
   $rows = @($script:fighters.Values | ForEach-Object { $f = Get-Faded $_ $now; [pscustomobject]@{ name=$_.name; r=$f.rating; u=$f.unsure; won=$_.won; all=$_.won + $_.lost } } | Sort-Object r -Descending)
-  $out = @('Everyone starts at 1500. "Give or take" is how far off the rating could be.', '', ('{0,4}  {1,-26} {2,6}  {3,12}  {4}' -f '#', 'Name', 'Rating', 'Give or take', 'Record')) + @($rows | ForEach-Object { $n++; '{0,4}  {1,-26} {2,6}  {3,12}  won {4} of {5}' -f $n, $_.name, [Math]::Round($_.r), [Math]::Round($_.u), $_.won, $_.all })
+  $out = @('Everyone starts at 1500. "Give or take" is how far off the rating could be.', "Only the last $(Get-FightDays) days count, because usernames get traded.", '', ('{0,4}  {1,-26} {2,6}  {3,12}  {4}' -f '#', 'Name', 'Rating', 'Give or take', 'Record')) + @($rows | ForEach-Object { $n++; '{0,4}  {1,-26} {2,6}  {3,12}  won {4} of {5}' -f $n, $_.name, [Math]::Round($_.r), [Math]::Round($_.u), $_.won, $_.all })
   try { Set-Content $file $out -Encoding UTF8 } catch { }
 }
 # Only adds the fights that are new since last time, instead of working through the whole list again.
-$script:readFile = ''; $script:readRows = 0
+# Usernames get traded, so a name may belong to a different fighter by now: only the last 7 days count (FightDays in settings.json).
+$script:readFile = ''; $script:readRows = 0; $script:readAt = [datetime]::MinValue
+function Get-FightDays { if ($cfg -and $cfg.FightDays -gt 0) { [double]$cfg.FightDays } else { 7 } }
+function Test-FightsOld { ((Get-Date) - $script:readAt).TotalMinutes -gt 60 }   # once an hour, start over so older fights drop out
 function Import-Fights($file) {
   $rows = @(if (Test-Path $file) { Import-Csv $file -Encoding UTF8 })
-  if ($file -ne $script:readFile -or $rows.Count -lt $script:readRows) { $script:fighters = @{}; $script:pairs = @{}; $script:readRows = 0; $script:readFile = $file }
-  for ($i = $script:readRows; $i -lt $rows.Count; $i++) { $r = $rows[$i];  $t = [datetime]::MinValue; if (![datetime]::TryParse($r.time, [ref]$t)) { $t = Get-Date }; [void](Add-Fight $r.winner $r.loser $t) }
+  $from = (Get-Date).AddDays(-(Get-FightDays))
+  if ($file -ne $script:readFile -or $rows.Count -lt $script:readRows -or (Test-FightsOld)) { $script:readAt = Get-Date; $script:fighters = @{}; $script:pairs = @{}; $script:readRows = 0; $script:readFile = $file }
+  for ($i = $script:readRows; $i -lt $rows.Count; $i++) { $r = $rows[$i];  $t = [datetime]::MinValue; if (![datetime]::TryParse($r.time, [ref]$t)) { $t = Get-Date }; if ($t -lt $from) { continue }; [void](Add-Fight $r.winner $r.loser $t) }
   $script:readRows = $rows.Count }
 function Save-Fight($file, [string]$winner, [string]$loser) { [pscustomobject]@{ time=(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); winner=$winner; loser=$loser } | Export-Csv $file -Append -NoTypeInformation -Encoding UTF8 }
 function Get-Record($f) { $n = $f.won + $f.lost; if ($n) { "won $($f.won) of $n" } else { 'never seen' } }

@@ -37,4 +37,6 @@ Needs Windows 10 or 11. Run it on **one PC at a time**: Roblox disconnects an ac
 
 ## Updating
 
-Download the newest zip and extract it to a new folder. To keep what a PC has learned, copy its `.csv` files and `ratings.txt` into the new folder, and `settings.json` too if you changed it.
+Press F8, download the newest zip, and extract it over the old folder (replace the files). What the PC has learned about prices stays there. If you changed `settings.json`, keep a copy and put it back.
+
+Downloads come with the last week of fights, so F7 has something to go on. Only the last 7 days count (`FightDays`), because usernames get traded and a name may belong to someone else now.

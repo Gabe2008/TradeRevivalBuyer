@@ -64,10 +64,15 @@ function Test-Steal($price, $rap, $cfg) {
 }
 $script:feedSteal = $null; $script:stealTried = @{}
 function Find-Steal($listings) {
+  if (!@($listings).Count) { return }   # couldn't read the feed: that doesn't mean the listings are gone
+  # A listing stays in the feed long after it's sold, so each one gets one try. Listed again = it shows up one more time than before.
+  $now = Get-Date; $seen = @{}; foreach ($f in @($listings)) { if ($f.price) { $k = "$(Get-Key $f.name)|$($f.price)"; $seen[$k] = 1 + $seen[$k] } }
+  foreach ($k in @($script:stealTried.Keys)) { $t = $script:stealTried[$k]
+    if ($seen[$k] -ge $t.count) { $t.at = $now } elseif (($now - $t.at).TotalSeconds -gt 20) { if ($seen[$k]) { $t.count = $seen[$k]; $t.at = $now } else { $script:stealTried.Remove($k) } } }   # gone for real, not just misread once
   if ($script:feedSteal) { return }
   foreach ($f in @($listings)) { if (!$f.price -or !(Test-Steal $f.price (Get-Rap $f.name) $cfg)) { continue }
-    $k = "$(Get-Key $f.name)|$($f.price)"; $t = $script:stealTried[$k]; if ($t -and ((Get-Date) - $t).TotalMinutes -lt 3) { continue }
-    $script:stealTried[$k] = Get-Date; $script:feedSteal = $f; return }
+    $k = "$(Get-Key $f.name)|$($f.price)"; $t = $script:stealTried[$k]; if ($t -and $seen[$k] -le $t.count) { continue }
+    $script:stealTried[$k] = @{ count=$seen[$k]; at=$now }; $script:feedSteal = $f; return }
 }
 # The feed keeps moving, so find the listing again right before clicking it.
 function Open-Steal($f) {

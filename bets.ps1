@@ -87,7 +87,7 @@ function Show-Offer($o, [bool]$first) {
 function New-Offer($x, $cfg) {
   $bal = try { [int](Get-Content $script:creditFile -ErrorAction Stop | Select-Object -First 1) } catch { $null }
   $stamp = try { (Get-Item $script:recordFile -ErrorAction Stop).LastWriteTime } catch { $null }
-  if ($stamp -and $stamp -ne $script:recordAt) { Import-Fights $script:recordFile; $script:recordAt = $stamp }
+  if ($stamp -and ($stamp -ne $script:recordAt -or (Test-FightsOld))) { Import-Fights $script:recordFile; $script:recordAt = $stamp }
   $x = $x.psobject.Copy(); $x.a = Get-RealName $x.a; $x.b = Get-RealName $x.b
   $rest = Get-BreakLeft $cfg; $o = $null
   if ($x.placed) { $o = [pscustomobject]@{ kind='none'; time=(Get-Date).ToString('o'); why='you already have a bet on this fight.' } }
