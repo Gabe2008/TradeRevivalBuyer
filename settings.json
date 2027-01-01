@@ -9,6 +9,7 @@
   "DropBigPrice": 50000,
   "DropLowStock": 200,
   "RefreshSeconds": 4,
+  "SwordCheckMinutes": 10,
   "JumpEveryMinutes": 8,
   "CheapAlertPercentOfRAP": 0,
   "SnipeBelowPercentOfRAP": 60,

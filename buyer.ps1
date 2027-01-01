@@ -137,8 +137,9 @@ while ($true) { try {
     foreach ($c in $s.cards) { if (!$c.inStock -and $c.price -and $c.rap -ge 100 -and $c.price -le $c.rap * $cfg.CheapAlertPercentOfRAP / 100) { $k = "cheap|$(Get-Key $c.name)|$($c.price)"
       if (!$told[$k]) { $told[$k] = 1; Say "CHEAP: $($c.name) is $($c.price), RAP $($c.rap). Take a look." Magenta; [Console]::Beep(1500, 400) } } }
   }
-  # Sword skins have their own tab: look there about once a minute, more often right after a Discord post.
-  if (!$WatchOnlySeconds -and $script:online -and $known -and $s.newest -and !$pending.Count -and ($fast -or $idle) -and ((Get-Date) - $script:swordAt).TotalSeconds -gt $(if ($fast) { 15 } elseif ($warm) { 25 } else { 60 })) {
+  # Sword skins have their own tab: they rarely drop, so look there every 10 minutes (SwordCheckMinutes, 0 = never), and once or twice right after a Discord post.
+  $swordMin = if ($null -ne $cfg.SwordCheckMinutes) { [double]$cfg.SwordCheckMinutes } else { 10 }
+  if (!$WatchOnlySeconds -and $swordMin -gt 0 -and $script:online -and $known -and $s.newest -and !$pending.Count -and ($fast -or $idle) -and ((Get-Date) - $script:swordAt).TotalSeconds -gt $(if ($fast) { [Math]::Min(45, $swordMin * 60) } else { $swordMin * 60 })) {
     Step-Swords $cfg; $lastRefresh = [datetime]::MinValue; $listAt = Get-Date; $pending = @{}; continue }
   # Drops come first: only look for cheap resales when no drop is being chased.
   if (!$WatchOnlySeconds -and !$fast -and $script:online -and $s.newest -and !$pending.Count -and (Find-Snipe $s $idle $cfg)) { Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date }
