@@ -106,6 +106,10 @@ while ($true) { try {
     # Take the starting list only when two reads agree, so a half-loaded page isn't used.
     if (!$known) { $names = @($s.cards | ForEach-Object name); $same = ($names -join '|') -eq $first1; $first1 = $names -join '|'; if (!$same) { Pause-Ms 400; continue }
       $known = $names; $front = @($known | Select-Object -First 5); Say "Credits: $($s.balance). Already here, so ignored: $($known -join ', ')" }
+    # Copies the game made me wait for.
+    $l = @($script:later | Where-Object { (Get-Date) -ge $_.at }) | Select-Object -First 1
+    if ($l -and !$WatchOnlySeconds) { $script:later = @($script:later | Where-Object { $_ -ne $l }); $c = $s.cards | Where-Object { $_.inStock -and (Test-Same $_.name $l.name) } | Select-Object -First 1
+      if ($c) { Say "Time for the next copy of $($l.name)." Cyan; $c | Add-Member flash 'later' -Force; [void](Buy-Drop $c $false); Open-Newest; $lastRefresh = Get-Date; $listAt = Get-Date; $pending = @{}; continue } }
     Step 'looking for drops'; $drops = @(Find-Drops $s.cards $known $front $handled); $now = @{}
     # Everything listed after a known item is older, so remember it as "not new" for good.
     $hit = $false; foreach ($c in $s.cards) { if (Test-In $c.name $handled) { continue }; if (Test-In $c.name $known) { $hit = $true } elseif ($hit) { $known += $c.name } }

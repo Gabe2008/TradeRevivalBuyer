@@ -29,6 +29,11 @@ function Read-BoxText([string]$text) {
     if ($w.price -and $sum -and $sum % $w.price -eq 0) { $q = $sum / $w.price; if ($q -ge 1 -and $q -le $w.n -and (!$qty -or $q -eq $w.n)) { $qty = $q } } }
   if ($qty -and $sum) { [pscustomobject]@{ qty=[int]$qty; name=$name; price=$sum } }
 }
+# "You can buy another in 8 seconds", "Buy again in 0:12", "Wait 1m 5s" -> seconds. Nothing if no such text.
+function Get-WaitText([string]$t) {
+  $m = [regex]::Match($t, '(?i)(?:\b(?:buy|purchase|another|again|more|available|ready|next)\b[^.!?]{0,40}?\bin\s+|\bwait\s+|\bcooldown\W+)(?:about |another )?(?:(?<h>\d{1,2}):(?<m>\d\d):(?<s>\d\d)|(?<m>\d{1,3}):(?<s>\d\d)|(?=\d)(?:(?<h>\d+)\s*h(?:rs?|ours?)?\b\W*)?(?:(?<m>\d+)\s*m(?:ins?|inutes?)?\b\W*)?(?:(?<s>\d+)(?:\.\d+)?\s*s(?:ecs?|econds?)?\b)?)')
+  if (!$m.Success) { return }; $n = { param($k) if ($m.Groups[$k].Success) { [int]$m.Groups[$k].Value } else { 0 } }; $x = (& $n 'h') * 3600 + (& $n 'm') * 60 + (& $n 's'); if ($x -gt 0) { $x }
+}
 # Reads the whole Trade Revival panel. Sizes are all relative to the blue menu bar, so any resolution works.
 function Read-Game($words) {
   $words = @($words); $home1 = $null; $set = $null
@@ -48,7 +53,7 @@ function Read-Game($words) {
   if (!$home1) { return $null }
   $u = $set.x - $home1.x; $hy = $home1.y; $hx = $home1.x
   $s = [pscustomobject]@{ u=$u; balance=$null; navCatalog=$null; newest=$null; cards=@(); buy=$null; back=$null
-    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne=''; boxOpen=$false; boxRight=$null; own=$null; busy=$false; gone=$false }
+    title=''; price=$null; dialog=$null; confirm=$null; cancel=$null; done=$false; close=$null; pageLeft=$null; pageTotal=$null; resaleClosed=$false; soldOut=$false; canBuy=$null; qtyBox=$null; closeX=$null; boxText=''; limitRead=$false; maxed=$false; boxOne=''; boxOpen=$false; boxRight=$null; own=$null; busy=$false; gone=$false; waitSec=$null }
   $next = $words | Where-Object { $_.t -eq 'Next' -and $_.y -lt $hy } | Select-Object -First 1
   if ($next) { $b = $words | Where-Object { $_.x -lt $next.x -and $next.x - $_.x -lt $u * .16 -and [Math]::Abs($_.y - $next.y) -lt $_.h -and $_.t -match '^[\d,.]+$' } | Sort-Object x | Select-Object -Last 1
     if ($b) { $s.balance = ConvertTo-Number $b.t } }
@@ -86,6 +91,8 @@ function Read-Game($words) {
   $buy = $words | Where-Object { $_.t -ceq 'Buy' -and $_.y -gt $hy -and $_.x -gt $hx + $u * .2 -and $_.x -lt $hx + $u * .34 } | Where-Object { $b = $_; $words | Where-Object { $_.t -ceq 'Now' -and [Math]::Abs($_.y - $b.y) -lt $_.h -and $_.x -gt $b.x -and $_.x - $b.x -lt $u * .06 } } | Select-Object -Last 1
   if ($all -match 'You own ([\dOoIl|]{1,5}) of this') { $s.own = ConvertTo-Digits $Matches[1] }
   # The Buy button says "Buying..." while the game is still working on it, which can take many seconds when it lags.
+  # Some items make you wait between copies and say so somewhere on the page or in a message.
+  $s.waitSec = Get-WaitText (Join-Words ($words | Where-Object { $_.y -gt $hy + $u * .1 -and $_.x -gt $hx + $u * .17 -and $_.x -lt $hx + $u * 1.25 }))
   $s.busy = !$buy -and [bool]($words | Where-Object { $_.t -match '^Buying' -and $_.y -gt $hy + $u * .15 -and $_.x -gt $hx + $u * .15 -and $_.x -lt $hx + $u * .45 })
   $s.gone = !$buy -and !$s.busy -and [bool]$s.back -and $all -match 'Sold out[!l1]'
   if (!$buy -and $s.back -and $all -match 'You can buy [0Oo] more') { $s.maxed = $true }   # you already own the most allowed: the game hides the Buy button
@@ -102,7 +109,7 @@ function Read-Game($words) {
     if ($all -match 'You can buy ([\d,.]+) more') { $s.canBuy = ConvertTo-Number $Matches[1]; $s.limitRead = $true } elseif ($all -match 'You can buy|per player') { $s.canBuy = 1 }
     $q = $words | Where-Object { $_.t -match '^Qty' -and [Math]::Abs($_.y - $buy.y) -lt $u * .02 } | Select-Object -First 1
     if ($q) { $s.qtyBox = [pscustomobject]@{ t='Qty'; x=$q.x + $u * .085; y=$q.y; w=$u * .012; h=$q.h } }
-    elseif ($s.buy -and $s.canBuy -gt 1) { $s.qtyBox = [pscustomobject]@{ t='Qty'; x=$s.buy.x + $u * .2805; y=$s.buy.y; w=$u * .012; h=$s.buy.h } }   # label unread: it sits a fixed distance from Buy Now
+    elseif ($s.buy -and $s.canBuy -gt 1) { $s.qtyBox = [pscustomobject]@{ t='Qty'; x=$s.buy.x + $u * .2805; y=$s.buy.y; w=$u * .012; h=$s.buy.h; guess=$true } }   # label unread: it sits a fixed distance from Buy Now
     $col = $words | Where-Object { $_.x -ge $hx + $u * .17 -and $_.x -lt $hx + $u * .69 }
     $p = $col | Where-Object { $d = $buy.y - $_.y; $d -gt $u * .02 -and $d -lt $u * .07 -and $_.t -match '^\D{0,3}\d[\d,.]*$' } | Select-Object -Last 1
     if ($p) { $s.price = ConvertTo-Number $p.t }

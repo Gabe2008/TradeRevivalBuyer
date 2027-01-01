@@ -140,6 +140,17 @@ namespace TR {
   // A click in about 75 ms. The mouse still really moves there, or the game wouldn't notice.
   public static void QuickClick(int x, int y) { SetCursorPos(x - 4, y - 3); mouse_event(1, 1, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(14); SetCursorPos(x, y); mouse_event(1, 0, 1, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(24);
    mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(34); mouse_event(4,0,0,0,UIntPtr.Zero); }
+  // Which pixels are dark (text) in a part of the screen. Used to notice that a listing was swapped for another one.
+  public static bool[] Ink(Bitmap b) { int s; byte[] a = Bytes(b, out s); bool[] r = new bool[b.Width * b.Height]; for (int y = 0; y < b.Height; y++) for (int x = 0; x < b.Width; x++) { int i = y * s + x * 4; r[y * b.Width + x] = a[i] + a[i + 1] + a[i + 2] < 420; } return r; }
+  public static bool SameInk(bool[] a, bool[] b) { if (a == null || b == null || a.Length != b.Length) return false; int n = 0, d = 0; for (int i = 0; i < a.Length; i++) { if (a[i]) n++; if (a[i] != b[i]) d++; } return n > 20 && d * 100 <= n * 6; }
+  static bool StillInk(IntPtr h, Rectangle r, bool[] was) { Bitmap b = Grab(h, r.X, r.Y, r.Width, r.Height); if (b == null) return false; try { return SameInk(was, Ink(b)); } finally { b.Dispose(); } }
+  // Clicks only if that part of the game still looks the same: checked right before pressing, and again before letting go
+  // (letting go next to the button cancels the click). 0 = clicked, 1 = changed, nothing clicked.
+  public static int ClickIfSame(IntPtr h, int x, int y, Rectangle r, bool[] was) { SetCursorPos(x - 4, y - 3); mouse_event(1, 1, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(14); SetCursorPos(x, y); mouse_event(1, 0, 1, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(20);
+   if (!StillInk(h, r, was)) return 1;
+   mouse_event(2,0,0,0,UIntPtr.Zero); System.Threading.Thread.Sleep(24); bool ok = StillInk(h, r, was);
+   if (!ok) { SetCursorPos(x - r.Width / 2, y + r.Height * 9); mouse_event(1, 1, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(30); }
+   mouse_event(4,0,0,0,UIntPtr.Zero); return ok ? 0 : 1; }
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();

@@ -223,14 +223,18 @@ function Invoke-SnipeNow([scriptblock]$open, [string]$name, $cfg) {
     if (!$steal) { $again = Get-ItemPage; if (!$again -or $again.rows.Count -lt 1 -or $again.rows[0].price -ne $p -or $again.best -ne $p) { continue } }   # must read the same twice
     if ($inv) { Say "INVESTING in $($r.title): $p, RAP $($r.rap), up $([Math]::Round(((Get-Trend $r.title).growth - 1) * 100))% while I watched, $($r.copies) copies exist. Buying." Green } else { Say "DEAL: $($r.title) for $p, RAP $($r.rap). Buying." Green }
     $script:noBreak = $true   # don't walk away from a half-done purchase
-    if (!(Click-Word $r.rows[0].buy)) { return 'failed' }   # this buys at once, without a confirm box: never click it twice
+    $notes = Get-NoteSpot; $old = @(Read-Notes $notes); if ($notes) { $notes.Dispose() }; $note = $null
+    $c = Click-Listing $r.title $p; if ($c -eq 'changed') { Say "$($r.title) for ${p}: that listing just changed, so I didn't press Buy." Yellow; continue }
+    if ($c -ne 'clicked') { return 'failed' }   # this buys at once, without a confirm box: never click it twice
     $e = [Environment]::TickCount + 4000; $b = $null
-    do { Pause-Ms 80; $b = Get-ResaleBox } while (!($b -and ($b.done -or ($b.box -and $b.confirm))) -and [Environment]::TickCount -lt $e)
+    do { Pause-Ms 80; $note = Get-NewNote $old $r.title; $b = Get-ResaleBox } while (!$note -and !($b -and ($b.done -or ($b.box -and $b.confirm))) -and [Environment]::TickCount -lt $e)
     if ($b -and $b.box -and !$b.done) {
       if ($b.price -ne $p -or !(Get-Key $b.name).Contains((Get-Key $r.title))) { Say "The box says '$($b.name)' for $($b.price), expected $($r.title) for $p. Cancelling." Red; if ($b.cancel) { [void](Click-Word $b.cancel) } else { Close-Popup }; return 'failed' }
       if (!(Click-Word $b.confirm)) { return 'failed' }
       $e = [Environment]::TickCount + 5000; $e2 = $e + 10000; do { Pause-Ms 80; $b = Get-ResaleBox; if ($b.busy) { $e = [Math]::Min($e2, [Environment]::TickCount + 3000) } } while (!($b -and $b.done) -and [Environment]::TickCount -lt $e) }
-    if ($b -and $b.done) { if ($b.close) { [void](Click-Word $b.close) }; $ok = $true }
+    if (!$note) { $note = Get-NewNote $old $r.title }
+    if ($note) { $ok = $true; if ($b -and $b.done -and $b.close) { [void](Click-Word $b.close) }; if ($note.price) { if ($note.price -gt $p) { Say "WARNING: $($r.title) was listed for $p, but the game says it cost $($note.price)." Red }; $p = $note.price } }
+    elseif ($b -and $b.done) { if ($b.close) { [void](Click-Word $b.close) }; $ok = $true }
     else { Close-Popup; $st = Get-State; $now = $st.balance; $ok = if ($null -ne $r.own -and $null -ne $st.own) { $st.own -gt $r.own } else { $null -ne $now -and $now -le $r.balance - $p * .5 } }
     if (!$ok) { Say "Didn't get $($r.title). Someone was probably faster." Yellow; return $(if ($got) { 'bought' } else { 'failed' }) }
     [pscustomobject]@{ time=(Get-Date).ToString('o'); name=$r.title; price=$p; rap=$r.rap } | Export-Csv $(if ($inv) { $script:investLog } else { $script:snipeLog }) -Append -NoTypeInformation -Encoding UTF8

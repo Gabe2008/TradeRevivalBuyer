@@ -117,7 +117,7 @@ function Get-State([bool]$sort = $false) {
   $r = Get-Words $sort; if (!$r) { return $null }
   if (Test-DisconnectBox $r.words $r.w $r.h) { Set-Offline 'Roblox shows a Disconnected message.'; return $null }
   if ($Away) { Update-Notice $r.words $r.w $r.h }
-  Step 'understanding the page'; $g = Read-Game $r.words; Step 'page understood'; if ($g) { $g | Add-Member newestOn ($null -eq $r.newestOn -or $r.newestOn) -Force; $g | Add-Member barTop $r.barTop -Force; $g | Add-Member dim ([bool]$r.dim) -Force; Set-Credits $g }; $g
+  Step 'understanding the page'; $g = Read-Game $r.words; Step 'page understood'; if ($g -and $g.waitSec) { $script:coolAt = (Get-Date).AddSeconds($g.waitSec + .2) }; if ($g) { $g | Add-Member newestOn ($null -eq $r.newestOn -or $r.newestOn) -Force; $g | Add-Member barTop $r.barTop -Force; $g | Add-Member dim ([bool]$r.dim) -Force; Set-Credits $g }; $g
 }
 # While offline: press Reconnect if it's a restart, and wait for the Trade Revival menu. Returns $true once back in.
 function Wait-Back {
@@ -273,6 +273,25 @@ function Open-Card($card) {
 function Test-Loaded($q) { $null -ne $q.pageLeft -and $q.limitRead }
 # Opens the item, checks it, and only confirms if the game's own box shows the same item, quantity and total.
 $script:boxWide = $null
+# Items sold one at a time have no number box, and some make you wait between copies.
+$script:oneEach = @{}; $script:gap = @{}; $script:lastGot = @{}; $script:coolAt = [datetime]::MinValue; $script:later = @()
+# Is the number box really there? (Its label wasn't readable, so its place was only worked out.)
+function Test-QtyBox($box) {
+  if (!$box.guess) { return $true }; $h = Get-GameWindow; $b = if ($h) { [TR.Win]::Capture($h) }; if (!$b) { return $true }; $u = $script:menu.u
+  try { foreach ($z in 2, 3) { $r = [System.Drawing.Rectangle]::Intersect((New-Object System.Drawing.Rectangle ([int]($box.x - $u * .1)), ([int]($box.y - $u * .015)), ([int]($u * .17)), ([int]($u * .045))), (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height)); if ($r.Width -lt 20 -or $r.Height -lt 8) { return $true }
+      if (@(Read-Words $b $r ([Math]::Min(6, [Math]::Max(1, $z * 1500 / $u))) | Where-Object { $_.t -match '^[QO0]t[yv]|^\d+$' }).Count) { return $true } } } finally { $b.Dispose() }
+  $false
+}
+# Waits until the next copy may be bought. Uses the time the game shows. If none is readable, it uses what it learned from the last tries.
+# ready, queue (another drop was announced), or later (too long to stand around for).
+function Wait-Turn([string]$k) {
+  $told = $false; $until = if ($script:gap[$k] -and $script:lastGot[$k]) { $script:lastGot[$k].AddSeconds($script:gap[$k]) } else { [datetime]::MinValue }; if ($script:coolAt -gt $until) { $until = $script:coolAt }
+  while ((Get-Date) -lt $until -and $script:online) { $left = ($until - (Get-Date)).TotalSeconds
+    if ($left -gt 90) { return 'later' }; if (!$told -and $left -gt 2) { $told = $true; Say "The next copy can be bought in about $([Math]::Ceiling($left)) seconds. Waiting here." Cyan }
+    if ($script:queue -and $script:queue.Count) { return 'queue' }
+    Pause-Ms ([int][Math]::Max(30, [Math]::Min(250, $left * 1000))) }
+  'ready'
+}
 # After pressing Confirm: waits until the game says how it went. While the button says "Buying..." the game is only slow, so keep waiting.
 function Wait-Result($page, [int]$n) {
   $t = [Diagnostics.Stopwatch]::StartNew(); $look = 0; $again = $false; $calm = $null; $blur = 0; $end = 7000; $q = $null
@@ -281,6 +300,7 @@ function Wait-Result($page, [int]$n) {
       if ($q.done) { return $q }
       # You own more of it than before: it worked, whatever the pop-up says.
       if ($null -ne $page.own -and $null -ne $q.own -and $q.own -gt $page.own -and $q.own -le $page.own + $n) { $q.done = $true; return $q }
+      if ($q.waitSec -and !$q.busy -and !$q.boxOpen -and !$q.buy -and $ms -gt 1500) { return $q }   # the game says to wait first
       if ($q.busy) { $end = 20000; $calm = $null; if (!$script:flashing -and $script:queue -and $script:queue.Count -and $ms -gt 1500) { return $q } }   # another drop is waiting
       elseif ($q.boxOpen) { $calm = $null; if (!$again -and $ms -gt 1500) { $again = $true; [void](Click-Word $q.confirm) } }   # the click got lost
       elseif ($q.dim) { $calm = $null; if (++$blur -ge 4) { return $q } }   # some other message, like "failed"
@@ -325,9 +345,12 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
   if ($most -lt 1 -and $expect -and (Get-Quantity $expect $s.balance $cfg.KeepCredits $s.canBuy $s.pageLeft) -ge 1) {
     if (!$script:gotCopies[(Get-Key $full)]) { Say "Skipped $($card.name): $expect credits is over a quarter of what you have, and it isn't rare." Yellow }; return 'skipped' }
   if ($most -lt 1) { Say "Skipped $($card.name): the game won't let you buy any more of it." Yellow; return 'skipped' }
+  if ($page.qtyBox -and $most -gt 1 -and !$justOne -and ($script:oneEach[$bk] -or !(Test-QtyBox $page.qtyBox))) { $page.qtyBox = $null }
+  $many = $most -gt 1 -and !$justOne; if ($many -and !$page.qtyBox) { if (!$script:oneEach[$bk]) { Say "$($card.name) has no number box, so I'm buying them one at a time." Cyan }; $script:oneEach[$bk] = 1 }
   if (!$page.qtyBox -or $justOne) { $most = 1 }
   # Type the amount once. If that doesn't work, buy single copies as fast as possible instead (Buy-Drop keeps going until it has enough).
   # The game sometimes puts the amount back to 1. Then that 1 gets bought right away, and typing gets one more chance on the next purchase.
+  if ($script:resets[$bk] -ge 2) { $script:oneEach[$bk] = 1 }   # the amount never sticks: really a one-at-a-time item
   $solo = $script:singles[$bk] -or $script:resets[$bk] -ge 2 -or $script:typeFails -ge 2; $left = $false
   $ok = $false; $script:more = $false; $try = 0
   foreach ($n in $(if (!$page.qtyBox) { ,1 } elseif ($most -eq 1 -or $solo) { 1, 1 } else { $most, 1 })) { $try++
@@ -368,6 +391,7 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
   if (!$real) { Say "Box checked: ${n}x $($card.name) for $sum. (Page ready after $([Math]::Round($tPage / 1000, 1))s, box after $([Math]::Round($tBox / 1000, 1))s)"; [void](Click-Word $s.cancel); Pause-Ms 300; return 'rehearsed' }
   # Go again if more are allowed. "1" can also mean the limit wasn't readable, so check that once more too.
   $script:more = $n -lt $most -or (!$solo -and !$script:singles[$bk] -and $most -eq 1 -and $page.canBuy -eq 1 -and $page.pageLeft -gt 1 -and !$justOne -and !$script:oneMore); $script:oneMore = $most -eq 1
+  if ($script:oneEach[$bk]) { $script:more = $many }
   if ($first) { $script:more = !$justOne -and $expect -and $expect -le $cfg.DropBigPrice -and $page.canBuy -ne 1 -and $page.pageLeft -ne 1; $script:oneMore = $false }
   if (!(Click-Word $s.confirm)) { return 'failed' }
   $gk = Get-Key $full; $script:gotCopies[$gk] = [int]$script:gotCopies[$gk] + $n   # counted as soon as it's confirmed, so it can never go over
@@ -378,7 +402,7 @@ function Buy-Now($card, [bool]$real, [bool]$justOne) {
     Close-Popup; $st = Get-State
     if ($null -ne $page.own -and $null -ne $st.own) { $more = $st.own - $page.own
       if ($more -ge 1 -and $more -le $n) { $script:gotCopies[$gk] += $more - $n; if ($more -lt $n) { $script:more = $true }; Say "BOUGHT ${more}x $($card.name) (you now own $($st.own))" Green; [Console]::Beep(1200, 120); return 'bought' }
-      if ($more -eq 0 -and !$st.busy) { $script:gotCopies[$gk] -= $n; $script:onSale = [bool]$st.buy; Say "$($card.name): the purchase didn't go through$(if ($st.gone) { ', it sold out first' })." Yellow; return 'nosale' } }
+      if ($more -eq 0 -and !$st.busy) { $script:gotCopies[$gk] -= $n; $script:onSale = [bool]($st.buy -or $st.waitSec); Say "$($card.name): the purchase didn't go through$(if ($st.gone) { ', it sold out first' })." Yellow; return 'nosale' } }
     $now = if (!$st.balanceOld -and !$guess) { $st.balance }; $was = $page.balance
     if ($null -ne $now -and $now -lt $was -and $now -le $was - $sum * .5) { Say "BOUGHT ${n}x $($card.name) (credits went from $was to $now)" Green; [Console]::Beep(1200, 300); return 'bought' }
     if ($null -ne $now -and $now -ge $was -and $sum -ge 2000) { Say "$($card.name) says it's in stock, but the purchase didn't go through." Yellow; $script:gotCopies[$gk] -= $n; return 'nosale' }
@@ -399,17 +423,22 @@ function Buy-Drop($d, [bool]$one) {
   Add-Drop $d.name; $lost = 0; $script:buying = $true; $script:oneMore = $false; $script:onSale = $false
   try { $quick = if ($d.flash) { $d.flash } elseif ($script:flashOn -and !$one -and !$d.here) { Invoke-Flash $d } else { '' }
     if ($quick -eq 'skipped') { return 'skipped' }
-    if ($quick -eq 'bought') { $script:more = $true; $r = 'bought' } else { $r = Buy-Item $d $true $one }; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; $clock2 = [Diagnostics.Stopwatch]::StartNew()
+    if ($quick -eq 'bought') { $script:more = $true; $r = 'bought' } else { $r = Buy-Item $d $true $one }; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; if ($got) { $script:lastGot[$k] = Get-Date }; $clock2 = [Diagnostics.Stopwatch]::StartNew()
     # Buying singles: one that fails doesn't end it. Open the item fresh and carry on, up to 3 misses in a row.
     $again = !$one -and (($script:singles[$k] -and $r -eq 'failed') -or $r -eq 'unsure' -or ($r -eq 'nosale' -and $script:onSale))   # still for sale: try again right here
     if (!$got -and !$again) { Save-DropShot $d.name; return $r }
-    for ($i = 0; $i -lt $(if ($script:singles[$k] -or $script:resets[$k] -or $script:typeFails -ge 2) { 120 } else { 25 }) -and $clock2.Elapsed.TotalSeconds -lt 150 -and ($script:more -or $again) -and $script:online; $i++) {
+    for ($i = 0; $i -lt $(if ($script:singles[$k] -or $script:resets[$k] -or $script:typeFails -ge 2 -or $script:oneEach[$k]) { 120 } else { 25 }) -and $clock2.Elapsed.TotalSeconds -lt $(if ($script:oneEach[$k]) { 400 } else { 150 }) -and ($script:more -or $again) -and $script:online; $i++) {
+      $turn = Wait-Turn $k
+      if ($turn -eq 'later') { $at = $(if ($script:coolAt -gt (Get-Date)) { $script:coolAt } else { (Get-Date).AddMinutes(2) }); $script:coolAt = [datetime]::MinValue; $script:later = @($script:later | Where-Object { $_.name -ne $d.name }) + [pscustomobject]@{ name=$d.name; at=$at }; Say "$($d.name): the next copy can be bought at $($at.ToString('HH:mm:ss')). I'll come back for it." Cyan; break }
       if ($script:queue -and $script:queue.Count) { Invoke-Queue; $again = $true }   # another drop was just announced: 1 of that first, then back to this one
       $q = if (!$again) { Wait-State { param($q) (($q.buy -and $q.title) -or $q.maxed -or $q.gone) -and !$q.dialog -and !$q.done -and !$q.dim } 1500 }
       if ($q -and !$q.buy) { if ($q.gone -and !$q.maxed) { Say "$($d.name) is sold out now." Yellow }; break }
       if ($q -and (Test-Title $q.title $d.name)) { $c2 = [pscustomobject]@{ name=$d.name; price=$null; here=$q } }
       else { Open-Newest; $q = Wait-State { param($q) @($q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) }).Count } 2500; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
-      if (!$c2) { if ($got -and !$lost++) { $again = $true; continue }; break }; $r2 = Buy-Item $c2 $true; $again = $false
+      if (!$c2) { if ($got -and !$lost++) { $again = $true; continue }; break }; $script:tryAt = Get-Date; $r2 = Buy-Item $c2 $true; $again = $false
+      if ($r2 -eq 'bought') { $script:lastGot[$k] = Get-Date }
+      # Right after a purchase the game may refuse the next one without saying why: wait a bit longer each time, and remember what worked.
+      elseif ($r2 -eq 'nosale' -and $script:onSale -and $script:lastGot[$k] -and ($script:oneEach[$k] -or $script:coolAt -gt (Get-Date)) -and $miss -lt 4) { $miss++; if ($script:coolAt -le (Get-Date)) { $script:gap[$k] = [Math]::Min(80, [Math]::Max([double]$script:gap[$k], ($script:tryAt - $script:lastGot[$k]).TotalSeconds) + 4) }; $script:more = $true; continue }
       if ($r2 -eq 'bought') { $got = $true; $miss = 0 } elseif ($r2 -in 'failed', 'unsure', 'nosale' -and ++$miss -lt 3) { $again = $true } else { if (!$got) { $r = $r2 }; break } }
     if ($got) { 'bought' } else { Save-DropShot $d.name; $r } } finally { $script:buying = $false }
 }

@@ -120,8 +120,8 @@ function Find-Link($d) {
 }
 # The open item page: its title and what the first (cheapest) reseller asks. Two small reads, about 30 ms together.
 function Read-Row {
-  $m = $script:menu; $u = $m.u; $t = Get-Part ($m.hx + $u * .17) ($m.hy + $u * .1) ($u * .52) ($u * .115); $r = Get-Part ($m.hx + $u * .7) ($m.hy + $u * .135) ($u * .41) ($u * .075); $n = Get-Part ($m.hx + $u * .93) ($m.hy + $u * .145) ($u * .165) ($u * .055)
-  try { if (!$t -or !$r -or !$n) { return }; $title = Join-Words @(Read-Words $t (New-Object System.Drawing.Rectangle 0, 0, $t.Width, $t.Height) 1); $title = ($title -split ' Hat [|Il] | Face [|Il] | [|Il] Limited')[0]
+  $m = $script:menu; $u = $m.u; $t = Get-Part ($m.hx + $u * .17) ($m.hy + $u * .1) ($u * .52) ($u * .168); $r = Get-Part ($m.hx + $u * .7) ($m.hy + $u * .135) ($u * .41) ($u * .075); $n = Get-Part ($m.hx + $u * .93) ($m.hy + $u * .145) ($u * .165) ($u * .055)
+  try { if (!$t -or !$r -or !$n) { return }; $title = Join-Words @(Read-Words $t (New-Object System.Drawing.Rectangle 0, 0, $t.Width, $t.Height) 1); $title = (($title -replace '^.*Back to \S+\s+', '') -split ' \S+ \S{0,2} ?Limited\b| Hat [|Il1] | Face [|Il1] | [|Il1] Limited| RAP:')[0]   # long names take two lines
     $ink = [TR.Win]::InkWidth($n) / $u; $price = $null
     foreach ($z in 1.6, 2.5, 1) { $w = @(Read-Words $r (New-Object System.Drawing.Rectangle 0, 0, $r.Width, $r.Height) $z | Where-Object { [Math]::Abs($_.x + $_.w - $u * .381) -lt $u * .012 -and $_.t -match '^[\dOolI|,.]+$' }) | Select-Object -Last 1
       if (!$w) { continue }; $p = ConvertTo-Digits $w.t; $len = "$p".Length; $wide = $len * .0108 + [Math]::Floor(($len - 1) / 3) * .0045; if ($p -and $ink -lt $wide + .005 -and $ink -gt $wide * .35) { $price = $p; break } }
@@ -129,31 +129,54 @@ function Read-Row {
     if (!$price -and $ink -gt .003 -and $ink -lt .0075) { $price = 1 }
     [pscustomobject]@{ title=$title; price=$price; ink=$ink } } finally { foreach ($q in $t, $r, $n) { if ($q) { $q.Dispose() } } }
 }
+# The first reseller's row: number, seller and price.
+function Get-RowSpot { $m = $script:menu; $u = $m.u; New-Object System.Drawing.Rectangle ([int]($m.hx + $u * .775)), ([int]($m.hy + $u * .155)), ([int]($u * .33)), ([int]($u * .04)) }
+function Get-RowInk { $r = Get-RowSpot; $b = Get-Part $r.X $r.Y $r.Width $r.Height; if ($b) { try { ,[TR.Win]::Ink($b) } finally { $b.Dispose() } } }
+# Presses a reseller's Buy only if the first listing is still the very same one. When a cheap one sells, the next one (maybe 250,000) jumps into its place.
+function Click-Row($b, $ink) {
+  $h = Get-WinFast; if (!$h -or !$ink -or !(Set-Front $h)) { return 'failed' }; $o = [TR.Win]::Origin($h); $px = [int]($o.X + $b.x); $py = [int]($o.Y + $b.y); if ([TR.Win]::TopAt($px, $py) -ne $h) { return 'failed' }
+  $n = [TR.Win]::ClickIfSame($h, $px, $py, (Get-RowSpot), $ink); $script:mine = [TR.Win]::LastInput(); if ($n) { 'changed' } else { 'clicked' }
+}
+# The careful way's last check before it buys: the row must still show this price.
+function Click-Listing([string]$title, $price) {
+  $ink = Get-RowInk; $q = Read-Row; if (!$q -or $q.price -ne $price) { $i = Get-ItemPage; if (!$i -or !@($i.rows).Count -or $i.rows[0].price -ne $price -or !(Test-Title $i.title $title)) { return 'changed' } } elseif (!(Test-RowTitle $q.title $title)) { return 'changed' }
+  $b = Find-Button 'R'; if (!$b) { return 'changed' }; Click-Row $b $ink
+}
+# The game's Notifications list on the left: "You bought Newton #8261 for 1 Credits". The surest proof of what was bought, and for how much.
+function Get-NoteSpot { $h = Get-WinFast; if (!$h) { return }; $z = [TR.Win]::Size($h); Get-Part 0 ($z.Y * .1) ($z.X * .2) ($z.Y * .45) }
+function Read-Notes($b) { if (!$b) { return }
+  $t = Join-Words @(Read-Words $b (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height) $(if ($b.Width -lt 450) { 2.5 } elseif ($b.Width -lt 650) { 1.7 } else { 1 }))
+  foreach ($m in [regex]::Matches($t, 'You b\w{4,5}\s+(.+?)\s*#\s?(\S+)\s+for\s+([\dOolI|][\dOolI|,.]*)\s+[Cc]r')) { [pscustomobject]@{ name=$m.Groups[1].Value; id=$m.Groups[2].Value; price=(ConvertTo-Digits $m.Groups[3].Value) } } }
+# What was bought since the first picture: the entry on top that wasn't there before.
+function Get-NewNote($old, [string]$name) { $b = Get-NoteSpot; if (!$b) { return }
+  try { $n = @(Read-Notes $b) | Select-Object -First 1; if ($n -and (Test-Title $n.name $name) -and !(@($old) | Where-Object { $_ -and ($_.id -eq $n.id -or (Test-Near $_.id $n.id)) -and (Test-Same $_.name $n.name) })) { $n } } finally { $b.Dispose() } }
 function Test-RowTitle([string]$title, [string]$name) { (Test-Same $title $name) -or (Test-CutName $name $title) -or (Get-Key $title).StartsWith((Get-Key $name)) }
 # Someone listed something for next to nothing. A reseller's Buy button buys ON THE SPOT, without a confirm box.
 # So name and price are checked first, it's clicked only once per listing, and a missed click is never tried again blindly.
 function Buy-Steal($f, [bool]$dry = $false) {
-  $was = $script:hands, $script:buying; $script:hands = $true; $script:buying = $true; $script:flashing = $true; $t = [Diagnostics.Stopwatch]::StartNew(); $got = 0; $f | Add-Member steal $true -Force; $before = $null
+  $was = $script:hands, $script:buying; $script:hands = $true; $script:buying = $true; $script:flashing = $true; $t = [Diagnostics.Stopwatch]::StartNew(); $got = 0; $f | Add-Member steal $true -Force; $before = $null; $notes = Get-NoteSpot; $old = $null; $moved = $false
   if (!$dry) { Say "STEAL: $($f.name) is listed for $($f.price). Going for it." Green }
   try { if (Test-DimNow) { Close-Popup }
     $b = Open-Fast { param($slow) $l = $f.link; if ($slow) { $l = Find-Link $f; if (!$l) { return $false } }; Click-Fast ($l.x + $l.w / 2) ($l.y + $l.h / 2) $slow } 'R'
     if (!$b) { Say "Didn't get $($f.name) for $($f.price): it was gone or didn't open." Yellow; return 'failed' }; $t1 = $t.ElapsedMilliseconds
     for ($n = 0; $n -lt 5; $n++) { $r = $null; $high = 0; $e = [Environment]::TickCount + 900
-      do { $q = Read-Row; if ($q -and $q.price -and (Test-RowTitle $q.title $f.name)) { if ($q.price -le $f.price) { $r = $q; break }; if (++$high -ge 4) { break } } } while ([Environment]::TickCount -lt $e)   # the title changes before the prices do
+      do { $ink = Get-RowInk; $q = Read-Row; if ($q -and $q.price -and (Test-RowTitle $q.title $f.name)) { if ($q.price -le $f.price) { $r = $q; break }; if (++$high -ge 4) { break } } } while ([Environment]::TickCount -lt $e)   # the title changes before the prices do
       if (!$r) { if (!$got) { Say "Didn't get $($f.name) for $($f.price): $(if ($q.price) { "the cheapest one now is $($q.price)" } else { 'it was gone' })." Yellow }; return $(if ($got) { 'bought' } else { 'pass' }) }
       if ($dry) { Say "Dry run: page after $t1 ms, '$($r.title)' for $($r.price) checked after $($t.ElapsedMilliseconds) ms. Didn't click Buy."; return 'rehearsed' }
       if ($null -ne $script:credits -and $r.price -gt $script:credits) { return 'pass' }
       if (!$got) { $m = $script:menu; $before = Get-Part ($m.hx + $m.u * .17) ($m.hy + $m.u * .1) ($m.u * .52) ($m.u * .4) }
-      $b = Find-Button 'R'; if (!$b -or !(Click-Fast $b.x $b.y)) { return $(if ($got) { 'bought' } else { 'failed' }) }; $t3 = $t.ElapsedMilliseconds
+      $b = Find-Button 'R'; $c = if ($b) { Click-Row $b $ink } else { 'changed' }; if ($c -eq 'changed') { $moved = $true; continue }; if ($c -ne 'clicked') { return $(if ($got) { 'bought' } else { 'failed' }) }; $t3 = $t.ElapsedMilliseconds
       # In case the game does ask after all.
       $o = Wait-Fast { Read-FastBox } 250
       if ($o) { try { $o.text = Read-BoxLine $o 1000; $c = [regex]::Match($o.text, 'uy ([^?]+?) for ([\dOolI|][\dOolI|,.]*) Cr'); if ($c.Success) { if ((ConvertTo-Digits $c.Groups[2].Value) -le $f.price -and (ConvertTo-Digits $c.Groups[2].Value)) { [void](Click-Fast $o.x $o.y) } else { [void](Click-Fast $o.cx $o.y); return 'pass' } } } finally { $o.box.Dispose() } }
+      if ($null -eq $old) { $old = @(Read-Notes $notes) }; $note = $null
       $own = if ($got) { $own0 + $got } else { Read-Own $before }; $own0 = if ($got) { $own0 } else { $own }; $ok = $false; $e = [Environment]::TickCount + 4000
-      do { $i = Get-ItemPage; $g = Get-State; if ($g -and $g.done) { $ok = $true; if ($g.close) { [void](Click-Word $g.close) } else { Close-Popup } } elseif ($i -and $null -ne $i.own -and $null -ne $own -and $i.own -gt $own) { $ok = $true } } while (!$ok -and [Environment]::TickCount -lt $e)
-      if (!$ok) { if (!$got) { Say "Didn't get $($f.name) for $($r.price): clicked Buy after $([Math]::Round($t3 / 1000, 2))s, but someone was faster." Yellow }; return $(if ($got) { 'bought' } else { 'failed' }) }
-      $got++; [pscustomobject]@{ time=(Get-Date).ToString('o'); name=$f.name; price=$r.price; rap=(Get-Rap $f.name) } | Export-Csv $script:snipeLog -Append -NoTypeInformation -Encoding UTF8
+      do { $note = Get-NewNote $old $f.name; if ($note) { $ok = $true; $old += $note; break }; $i = Get-ItemPage; $g = Get-State; if ($g -and $g.done) { $ok = $true; if ($g.close) { [void](Click-Word $g.close) } else { Close-Popup } } elseif ($i -and $null -ne $i.own -and $null -ne $own -and $i.own -gt $own) { $ok = $true } } while (!$ok -and [Environment]::TickCount -lt $e)
+      if (!$ok) { Save-DropShot "steal $($f.name)"; if (!$got) { Say "Didn't get $($f.name) for $($r.price): clicked Buy after $([Math]::Round($t3 / 1000, 2))s, but someone was faster." Yellow }; return $(if ($got) { 'bought' } else { 'failed' }) }
+      $got++; if ($note -and $note.price) { if ($note.price -gt $r.price) { Say "WARNING: $($f.name) was listed for $($r.price), but the game says it cost $($note.price)." Red }; $r.price = $note.price }
+      [pscustomobject]@{ time=(Get-Date).ToString('o'); name=$f.name; price=$r.price; rap=(Get-Rap $f.name) } | Export-Csv $script:snipeLog -Append -NoTypeInformation -Encoding UTF8
       Say "SNIPED $($f.name) for $($r.price) (clicked Buy after $([Math]::Round($t3 / 1000, 2))s)" Green; [Console]::Beep(1500, 200) }
-    'bought'
-  } finally { if ($before) { $before.Dispose() }; $script:hands, $script:buying = $was; $script:flashing = $false }
+    if ($got) { 'bought' } else { if ($moved) { Say "Didn't get $($f.name) for $($f.price): it sold right before the click, so I didn't press Buy." Yellow }; 'pass' }
+  } finally { if ($notes) { $notes.Dispose() }; if ($before) { $before.Dispose() }; $script:hands, $script:buying = $was; $script:flashing = $false }
 }
 function Read-Own($b) { if ($b -and ((Join-Words @(Read-Words $b (New-Object System.Drawing.Rectangle 0, 0, $b.Width, $b.Height) 1.5)) -match 'You own ([\dOoIl|]{1,5}) of this')) { ConvertTo-Digits $Matches[1] } }
