@@ -32,7 +32,8 @@ Needs Windows 10 or 11. Run it on **one PC at a time**: Roblox disconnects an ac
 | `DropSpend` | Most to spend on any other drop (less when many copies were made) |
 | `DropLowStock` | This many copies or fewer counts as rare |
 | `DropBigPrice` | Above this price it buys 2 if rare, otherwise 1 |
-| `SaveForRareDrops` | Resale buys and investments never take you below this |
+| `SavePercentForDrops` | Resale buys and investments always leave this share of the money you started the day with (50 = half) |
+| `SaveForRareDrops` | The same as a fixed amount of credits, if you prefer that (0 = off) |
 | `PracticeMode` | `true` = only says what it would buy |
 
 ## Updating

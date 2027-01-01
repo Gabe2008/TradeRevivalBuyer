@@ -87,7 +87,7 @@ while ($true) { try {
     if ($Away -and $script:online) { $gh = Get-GameWindow; if ($gh -and (Get-UserGone) -gt 2 -and [TR.Win]::IsIconic($gh)) { [void][TR.Win]::ShowWindow($gh, 9) }
       if (((Get-Date) - $blindAt).TotalMinutes -gt 6 -and (Get-UserGone) -gt 5 -and !$script:noticeAt) { Set-Offline "Couldn't see the Trade Revival menu for 6 minutes." } }
     Pause-Ms 1000; continue }
-  $blind = 0
+  $blind = 0; Update-StartMoney $s.balance
   # Someone listed something for next to nothing: go for it before anyone else does.
   if ($script:feedSteal) { $f = $script:feedSteal; $script:feedSteal = $null
     if (!$WatchOnlySeconds) { Say "STEAL: $($f.name) is listed for $($f.price). Going for it." Green; [Console]::Beep(1500, 200)

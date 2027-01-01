@@ -100,7 +100,7 @@ function Test-Projected { $h = Get-GameWindow; $s = Get-State; if (!$h -or !$s) 
 # Cheap resales may only use a small part of your credits, so most stays ready for new drops.
 $script:snipeLog = "$PSScriptRoot\snipes.csv"
 function Get-OverBudget($price, $balance, $cfg) {
-  if ($cfg.SaveForRareDrops -and $balance - $price -lt $cfg.SaveForRareDrops) { return "saving $($cfg.SaveForRareDrops) credits for rare drops" }
+  $save = Get-Savings $balance $cfg; if ($save -and $balance - $price -lt $save) { return "saving $save credits for new drops" }
   if ($price -gt $balance * $cfg.SnipeMaxPercentEach / 100) { return "$price is over $($cfg.SnipeMaxPercentEach)% of your credits, saving them for new drops" }
   $spent = 0; if (Test-Path $script:snipeLog) { foreach ($x in Import-Csv $script:snipeLog -Encoding UTF8) { if ([datetime]$x.time -gt (Get-Date).AddDays(-1)) { $spent += [double]$x.price } } }
   $spent += Get-Spent $script:investLog 1

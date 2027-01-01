@@ -40,9 +40,25 @@ function Get-NoTrend([string]$name, $cfg) {
   if ($t.growth -gt 1.5) { return 'its RAP jumped too fast to trust' }
 }
 function Get-Spent($file, [double]$days) { $n = 0.0; if (Test-Path $file) { foreach ($x in Import-Csv $file -Encoding UTF8) { if ([datetime]$x.time -gt (Get-Date).AddDays(-$days)) { $n += [double]$x.price } } }; $n }
+# Credits kept for new drops: a share of what you had when the day started (SavePercentForDrops), so it grows and shrinks with your money.
+# The start amount is kept in a file, so restarting the bot doesn't lower it. A new day starts 24 hours later.
+$script:startFile = "$PSScriptRoot\start-money.json"; $script:startMoney = $null; $script:startTry = $null
+function Update-StartMoney($balance) {
+  if ($null -eq $balance -or $balance -le 0) { return }; $now = Get-Date
+  if (!$script:startMoney -and (Test-Path $script:startFile)) { try { $m = Get-Content $script:startFile -Raw | ConvertFrom-Json; if ($m.credits -gt 0) { $script:startMoney = @{ credits=[long]$m.credits; time=[datetime]$m.time } } } catch { } }
+  if ($script:startMoney -and ($now - $script:startMoney.time).TotalHours -lt 24 -and $script:startMoney.time -le $now) { return }
+  if ($script:startTry -ne $balance) { $script:startTry = $balance; return }   # must be read the same way twice
+  $script:startMoney = @{ credits=[long]$balance; time=$now }; $script:startTry = $null
+  try { @{ credits=[long]$balance; time=$now.ToString('o') } | ConvertTo-Json | Set-Content $script:startFile -Encoding UTF8 } catch { }
+  if ($cfg.SavePercentForDrops -gt 0) { Say "Starting the day with $balance credits. Keeping $(Get-Savings $balance $cfg) for new drops, the rest can go to good deals." Cyan }
+}
+function Get-Savings($balance, $cfg) {
+  $from = if ($script:startMoney) { $script:startMoney.credits } else { $balance }
+  [long][Math]::Max([double]$cfg.SaveForRareDrops, [Math]::Floor($from * [Math]::Min(100, [Math]::Max(0, [double]$cfg.SavePercentForDrops)) / 100))
+}
 function Get-OverInvest($price, $balance, $cfg) {
   if (!$balance) { return 'could not read your credits' }
-  if ($cfg.SaveForRareDrops -and $balance - $price -lt $cfg.SaveForRareDrops) { return "saving $($cfg.SaveForRareDrops) credits for rare drops" }
+  $save = Get-Savings $balance $cfg; if ($save -and $balance - $price -lt $save) { return "saving $save credits for new drops" }
   if ($price -gt $balance * $cfg.InvestMaxPercentEach / 100) { return "$price is over $($cfg.InvestMaxPercentEach)% of your credits" }
   $day = Get-Spent $script:investLog 1; if ($day + $price -gt ($balance + $day) * $cfg.InvestMaxPercentPerDay / 100) { return "today's investing budget is used up" }
   $all = Get-Spent $script:investLog 36500; if ($all + $price -gt ($balance + $all) * $cfg.InvestMaxPercentTotal / 100) { return 'enough is invested already, the rest is for drops' }
