@@ -63,6 +63,25 @@ function Test-Steal($price, $rap, $cfg) {
   ($price -le $m -and (!$rap -or $rap -ge $price * 10)) -or ($rap -ge 1000 -and $price -le $rap * .1 -and $price -le $m * 20)
 }
 $script:feedSteal = $null; $script:stealTried = @{}
+# When the cheapest listing sells, the next one jumps into its place, sometimes at the very moment of the click. Then THAT one gets bought.
+# So a listing is only clicked if the next one would be fine too: not far over its RAP, and no more than one resale may cost. Empty answer = fine.
+# Since January 1 the game asks before a resale purchase too, naming item and price, so this only matters if that box ever goes away again.
+$script:asksFile = "$PSScriptRoot\no-resale-box.txt"; $script:asks = !(Test-Path $script:asksFile)
+function Set-Asks([bool]$on) { if ($on -eq $script:asks) { return }; $script:asks = $on
+  if ($on) { Remove-Item $script:asksFile -ErrorAction SilentlyContinue } else { try { Set-Content $script:asksFile 'The last resale purchase went through without a confirm box.' } catch { }; Say "The game didn't ask before that resale purchase, so from now on I only click listings when the next one is fine too." Yellow } }
+function Get-NextRisk($next, $rap, $balance, $cfg) {
+  if ($script:asks -or $null -eq $next) { return }
+  $m = if ($null -ne $cfg.StealPrice) { [Math]::Max(1, [double]$cfg.StealPrice) } else { 100 }
+  foreach ($q in @($next)) { if ($null -eq $q -or $q -le 0) { return "couldn't read what the next listing costs" }; if ($q -le $m) { continue }   # another practically free one: look at the one after it
+    if ($q -gt $(if ($rap) { $rap * 1.25 } else { $m * 10 })) { return "the next listing is $q$(if ($rap) { " (RAP $rap)" }), and I'd get that one if this sells first" }
+    if ($null -eq $balance -or $q -gt $balance * $cfg.SnipeMaxPercentEach / 100) { return "the next listing is $q, over $($cfg.SnipeMaxPercentEach)% of your credits, and I'd get that one if this sells first" }
+    return }
+}
+# Right after a drop sells out, resale prices start high and fall for days.
+function Get-WaitDays($cfg) { if ($null -ne $cfg.ResaleWaitDays) { [double]$cfg.ResaleWaitDays } else { 3 } }
+function Get-TooNew([string]$name, $days, $cfg) { $min = Get-WaitDays $cfg; if ($min -le 0) { return }
+  if ($null -eq $days) { $h = @(Get-History $name 400); $days = if ($h.Count) { [Math]::Floor(((Get-Date) - $h[0].time).TotalDays) } else { 0 } }
+  if ($days -lt $min) { "it only just started reselling, and prices usually drop in the first $min days" } }
 function Find-Steal($listings) {
   if (!@($listings).Count) { return }   # couldn't read the feed: that doesn't mean the listings are gone
   # A listing stays in the feed long after it's sold, so each one gets one try. Listed again = it shows up one more time than before.
@@ -71,6 +90,7 @@ function Find-Steal($listings) {
     if ($seen[$k] -ge $t.count) { $t.at = $now } elseif (($now - $t.at).TotalSeconds -gt 20) { if ($seen[$k]) { $t.count = $seen[$k]; $t.at = $now } else { $script:stealTried.Remove($k) } } }   # gone for real, not just misread once
   if ($script:feedSteal) { return }
   foreach ($f in @($listings)) { if (!$f.price -or !(Test-Steal $f.price (Get-Rap $f.name) $cfg)) { continue }
+    if ($f.price -gt $(if ($null -ne $cfg.StealPrice) { [double]$cfg.StealPrice } else { 100 }) -and (Get-TooNew $f.name $null $cfg)) { continue }   # only cheap compared to a RAP that hasn't settled
     $k = "$(Get-Key $f.name)|$($f.price)"; $t = $script:stealTried[$k]; if ($t -and $seen[$k] -le $t.count) { continue }
     $script:stealTried[$k] = @{ count=$seen[$k]; at=$now }; $script:feedSteal = $f; return }
 }
@@ -132,22 +152,28 @@ function Read-Resale($words) {
   if ($ph) { $sc = @($words | Where-Object { $_.x -gt $hx + $u * .14 -and $_.x + $_.w -lt $hx + $u * .27 -and $_.y -gt $ph.y - $u * .005 -and $_.y -lt $ph.y + $u * .2 -and $_.t -match '^\d[\d,.]*[KM]?$' } | ForEach-Object {
       $m = if ($_.t -match 'K$') { 1000 } elseif ($_.t -match 'M$') { 1000000 } else { 1 }; if ($m -gt 1) { [double]($_.t -replace '[KM,]', '') * $m } else { ConvertTo-Number $_.t } } | Where-Object { $_ -ge 50 })
     if ($sc.Count -ge 2) { $low = ($sc | Measure-Object -Minimum).Minimum } }
+  # First and last day under the chart: how long it has been reselling.
+  $days = $null; if ($ph) { $dt = Join-Words ($words | Where-Object { $_.x -gt $ph.x - $u * .1 -and $_.x -lt $hx + $u * .69 -and $_.y -gt $ph.y + $u * .12 -and $_.y -lt $ph.y + $u * .2 })
+    $ds = @([regex]::Matches($dt, '\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* ?([0-3]?[\dOolI])\b') | ForEach-Object { try { [datetime]::new(2026, 1 + [Array]::IndexOf(('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'), $_.Groups[1].Value), [int](ConvertTo-Digits $_.Groups[2].Value)) } catch { } })
+    if ($ds.Count -eq 2) { $days = ($ds[1] - $ds[0]).TotalDays; if ($days -lt 0) { $days += 365 }; if ($days -gt 31) { $days = $null } } }
   $own = if ($leftText -match 'You own ([\dOo]+) of this item') { ConvertTo-Number ($Matches[1] -replace '[Oo]', '0') }
   $copies = if ($leftText -match '([\d,.]+) cop(?:y|ies) exist') { ConvertTo-Number $Matches[1] }
-  [pscustomobject]@{ copies=$copies; own=$own; low=$low; title=$title; rap=$(if ($raps.Count -eq 1) { $raps[0] }); best=$best; rows=$rows; me=$me; balance=$g.balance }
+  [pscustomobject]@{ copies=$copies; own=$own; low=$low; days=$days; title=$title; rap=$(if ($raps.Count -eq 1) { $raps[0] }); best=$best; rows=$rows; me=$me; balance=$g.balance }
 }
 # Empty answer = good deal. Otherwise the reason not to buy.
 function Get-NoDeal($r, $cfg) {
   # Over StealPrice it only counts when the others ask at least double, so a fake-high RAP can't make a normal price look like a steal.
   $o = @($r.rows | Select-Object -Skip 1 | ForEach-Object price | Sort-Object); $m = if ($null -ne $cfg.StealPrice) { [double]$cfg.StealPrice } else { 100 }
-  if ($r.rows.Count -and (Test-Steal $r.rows[0].price $r.rap $cfg) -and ($r.rows[0].price -le $m -or ($o.Count -and $r.rows[0].price * 2 -le $o[[Math]::Floor($o.Count / 2)]))) {   # practically free: only skip your own listing
+  if ($r.rows.Count -and (Test-Steal $r.rows[0].price $r.rap $cfg) -and ($r.rows[0].price -le $m -or (!(Get-TooNew $r.title $r.days $cfg) -and $o.Count -and $r.rows[0].price * 2 -le $o[[Math]::Floor($o.Count / 2)]))) {   # practically free: only skip your own listing
     if ($r.me -and $r.rows[0].seller -and (Test-Same ($r.rows[0].seller -replace '^[@O]', '') $r.me)) { return 'your own listing' }
+    $why = Get-NextRisk $o $(if (!(Get-TooNew $r.title $r.days $cfg)) { $r.rap }) $r.balance $cfg; if ($why) { return $why }
     if ($null -ne $r.balance) { return Get-Skip $r.rows[0].price $r.balance $cfg }; return }
   if (!$r.rap -or $r.rap -lt 100) { return 'no clear RAP' }
   if (!$r.rows.Count -or !$r.best) { return 'no listings readable' }
   $p = $r.rows[0].price
   if ($p -ne $r.best) { return "prices don't agree ($p vs $($r.best))" }
   if ($r.me -and $r.rows[0].seller -and (Test-Same ($r.rows[0].seller -replace '^[@O]', '') $r.me)) { return 'your own listing' }
+  $why = Get-TooNew $r.title $r.days $cfg; if ($why) { return $why }
   $high = Get-FallFrom $r.title $r.rap; if ($high) { return "its RAP is dropping fast ($high to $($r.rap)), so $p may not be cheap for long" }
   # Not a steal, but still under its RAP: worth owning one copy to build your total RAP.
   $fair = $p -gt $r.rap * $cfg.SnipeBelowPercentOfRAP / 100
@@ -158,7 +184,8 @@ function Get-NoDeal($r, $cfg) {
   if (!$r.low) { return "couldn't read its price history, so I can't rule out an inflated RAP" }
   if ($r.rap -gt $r.low * 1.4) { return "its RAP shot up from $($r.low) to $($r.rap), so it may be inflated" }
   $why = Get-Skip $p $r.balance $cfg; if ($why) { return $why }
-  Get-OverBudget $p $r.balance $cfg
+  $why = Get-OverBudget $p $r.balance $cfg; if ($why) { return $why }
+  Get-NextRisk $o $r.rap $r.balance $cfg
 }
 function Get-ItemPage { $w = Get-Words; if ($w) { Read-Resale $w.words } }
 # The new title appears before the new prices, so wait for a complete page that reads the same twice.
@@ -227,12 +254,18 @@ function Invoke-SnipeNow([scriptblock]$open, [string]$name, $cfg) {
     $c = Click-Listing $r.title $p; if ($c -eq 'changed') { Say "$($r.title) for ${p}: that listing just changed, so I didn't press Buy." Yellow; continue }
     if ($c -ne 'clicked') { return 'failed' }   # this buys at once, without a confirm box: never click it twice
     $e = [Environment]::TickCount + 4000; $b = $null
-    do { Pause-Ms 80; $note = Get-NewNote $old $r.title; $b = Get-ResaleBox } while (!$note -and !($b -and ($b.done -or ($b.box -and $b.confirm))) -and [Environment]::TickCount -lt $e)
-    if ($b -and $b.box -and !$b.done) {
+    do { Pause-Ms 80; $b = Get-ResaleBox; if (!($b -and $b.box)) { $note = Get-NewNote $old $r.title } } while (!$note -and !($b -and ($b.done -or ($b.box -and $b.confirm))) -and [Environment]::TickCount -lt $e)
+    $asked = $b -and $b.box; if ($asked) { Set-Asks $true }
+    if ($asked -and !$b.done) {
       if ($b.price -ne $p -or !(Get-Key $b.name).Contains((Get-Key $r.title))) { Say "The box says '$($b.name)' for $($b.price), expected $($r.title) for $p. Cancelling." Red; if ($b.cancel) { [void](Click-Word $b.cancel) } else { Close-Popup }; return 'failed' }
       if (!(Click-Word $b.confirm)) { return 'failed' }
-      $e = [Environment]::TickCount + 5000; $e2 = $e + 10000; do { Pause-Ms 80; $b = Get-ResaleBox; if ($b.busy) { $e = [Math]::Min($e2, [Environment]::TickCount + 3000) } } while (!($b -and $b.done) -and [Environment]::TickCount -lt $e) }
+      $e = [Environment]::TickCount + 5000; $e2 = $e + 10000; $press = [Environment]::TickCount; $n2 = 0
+      do { Pause-Ms 80; $b = Get-ResaleBox
+        # Still asking the same thing: the click didn't register.
+        if ($b.box -and $b.confirm -and !$b.busy -and $b.price -eq $p -and $n2 -lt 3 -and [Environment]::TickCount - $press -gt 600 -and (Get-Key $b.name).Contains((Get-Key $r.title))) { $n2++; $press = [Environment]::TickCount; [void](Click-Word $b.confirm) }
+        if ($b.busy) { $e = [Math]::Min($e2, [Environment]::TickCount + 3000) } } while (!($b -and $b.done) -and [Environment]::TickCount -lt $e) }
     if (!$note) { $note = Get-NewNote $old $r.title }
+    if ($note -and !$asked) { Set-Asks $false }
     if ($note) { $ok = $true; if ($b -and $b.done -and $b.close) { [void](Click-Word $b.close) }; if ($note.price) { if ($note.price -gt $p) { Say "WARNING: $($r.title) was listed for $p, but the game says it cost $($note.price)." Red }; $p = $note.price } }
     elseif ($b -and $b.done) { if ($b.close) { [void](Click-Word $b.close) }; $ok = $true }
     else { Close-Popup; $st = Get-State; $now = $st.balance; $ok = if ($null -ne $r.own -and $null -ne $st.own) { $st.own -gt $r.own } else { $null -ne $now -and $now -le $r.balance - $p * .5 } }

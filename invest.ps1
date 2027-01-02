@@ -91,6 +91,8 @@ function Get-NoInvest($r, $cfg) {
   if ($null -eq $r.own) { return "couldn't read how many you own" }
   if ($r.own -ge $cfg.InvestMaxOwned) { return "you already own $($r.own)" }
   if (!$r.low -or $r.rap -gt $r.low * 1.4) { return 'its RAP may be inflated' }
+  $w = Get-TooNew $r.title $r.days $cfg; if ($w) { return $w }
   $w = Get-Skip $p $r.balance $cfg; if ($w) { return $w }
-  Get-OverInvest $p $r.balance $cfg
+  $w = Get-OverInvest $p $r.balance $cfg; if ($w) { return $w }
+  Get-NextRisk @($r.rows | Select-Object -Skip 1 | ForEach-Object price | Sort-Object) $r.rap $r.balance $cfg
 }

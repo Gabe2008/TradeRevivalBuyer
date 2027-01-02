@@ -16,6 +16,7 @@
   "SnipeBelowPercentOfRAP": 60,
   "StealPrice": 100,
   "FairBuyPercentOfRAP": 97,
+  "ResaleWaitDays": 3,
   "SnipeMaxPercentEach": 10,
   "SnipeMaxPercentPerDay": 25,
   "InvestOn": true,

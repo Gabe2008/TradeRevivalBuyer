@@ -420,7 +420,7 @@ function Add-Drop([string]$name) {
   if ($script:queue) { foreach ($x in @($script:queue | Where-Object { (Test-Same $_.name $name) -or (Test-CutName $name $_.name) })) { $script:queue.Remove($x) } }   # the same drop, waiting in line a second time
 }
 function Buy-Drop($d, [bool]$one) {
-  Add-Drop $d.name; $lost = 0; $script:buying = $true; $script:oneMore = $false; $script:onSale = $false
+  Add-Drop $d.name; $lost = 0; $paced = 0; $script:buying = $true; $script:oneMore = $false; $script:onSale = $false
   try { $quick = if ($d.flash) { $d.flash } elseif ($script:flashOn -and !$one -and !$d.here) { Invoke-Flash $d } else { '' }
     if ($quick -eq 'skipped') { return 'skipped' }
     if ($quick -eq 'bought') { $script:more = $true; $r = 'bought' } else { $r = Buy-Item $d $true $one }; $k = Get-Key $d.name; $got = $r -eq 'bought'; $miss = 0; if ($got) { $script:lastGot[$k] = Get-Date }; $clock2 = [Diagnostics.Stopwatch]::StartNew()
@@ -428,6 +428,8 @@ function Buy-Drop($d, [bool]$one) {
     $again = !$one -and (($script:singles[$k] -and $r -eq 'failed') -or $r -eq 'unsure' -or ($r -eq 'nosale' -and $script:onSale))   # still for sale: try again right here
     if (!$got -and !$again) { Save-DropShot $d.name; return $r }
     for ($i = 0; $i -lt $(if ($script:singles[$k] -or $script:resets[$k] -or $script:typeFails -ge 2 -or $script:oneEach[$k]) { 120 } else { 25 }) -and $clock2.Elapsed.TotalSeconds -lt $(if ($script:oneEach[$k]) { 400 } else { 150 }) -and ($script:more -or $again) -and $script:online; $i++) {
+      # Every 6th copy, try without waiting: the game drops the wait after a while (about 10 minutes after the release).
+      $gap0 = $script:gap[$k]; $hurry = $gap0 -and ++$paced % 6 -eq 0; if ($hurry) { $script:gap[$k] = 0 }
       $turn = Wait-Turn $k
       if ($turn -eq 'later') { $at = $(if ($script:coolAt -gt (Get-Date)) { $script:coolAt } else { (Get-Date).AddMinutes(2) }); $script:coolAt = [datetime]::MinValue; $script:later = @($script:later | Where-Object { $_.name -ne $d.name }) + [pscustomobject]@{ name=$d.name; at=$at }; Say "$($d.name): the next copy can be bought at $($at.ToString('HH:mm:ss')). I'll come back for it." Cyan; break }
       if ($script:queue -and $script:queue.Count) { Invoke-Queue; $again = $true }   # another drop was just announced: 1 of that first, then back to this one
@@ -436,9 +438,9 @@ function Buy-Drop($d, [bool]$one) {
       if ($q -and (Test-Title $q.title $d.name)) { $c2 = [pscustomobject]@{ name=$d.name; price=$null; here=$q } }
       else { Open-Newest; $q = Wait-State { param($q) @($q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) }).Count } 2500; $c2 = $q.cards | Where-Object { $_.inStock -and (Test-Same $_.name $d.name) } | Select-Object -First 1 }
       if (!$c2) { if ($got -and !$lost++) { $again = $true; continue }; break }; $script:tryAt = Get-Date; $r2 = Buy-Item $c2 $true; $again = $false
-      if ($r2 -eq 'bought') { $script:lastGot[$k] = Get-Date }
+      if ($r2 -eq 'bought') { $script:lastGot[$k] = Get-Date } elseif ($hurry) { $script:gap[$k] = $gap0 }
       # Right after a purchase the game may refuse the next one without saying why: wait a bit longer each time, and remember what worked.
-      elseif ($r2 -eq 'nosale' -and $script:onSale -and $script:lastGot[$k] -and ($script:oneEach[$k] -or $script:coolAt -gt (Get-Date)) -and $miss -lt 4) { $miss++; if ($script:coolAt -le (Get-Date)) { $script:gap[$k] = [Math]::Min(80, [Math]::Max([double]$script:gap[$k], ($script:tryAt - $script:lastGot[$k]).TotalSeconds) + 4) }; $script:more = $true; continue }
+      elseif ($r2 -eq 'nosale' -and $script:onSale -and $script:lastGot[$k] -and ($script:oneEach[$k] -or $script:coolAt -gt (Get-Date)) -and $miss -lt 4) { $miss++; if ($script:coolAt -gt (Get-Date)) { $script:gap[$k] = [Math]::Min(90, ($script:coolAt - $script:lastGot[$k]).TotalSeconds) } elseif (!$hurry) { $script:gap[$k] = [Math]::Min(80, [Math]::Max([double]$script:gap[$k], ($script:tryAt - $script:lastGot[$k]).TotalSeconds) + 4) }; $script:more = $true; continue }
       if ($r2 -eq 'bought') { $got = $true; $miss = 0 } elseif ($r2 -in 'failed', 'unsure', 'nosale' -and ++$miss -lt 3) { $again = $true } else { if (!$got) { $r = $r2 }; break } }
     if ($got) { 'bought' } else { Save-DropShot $d.name; $r } } finally { $script:buying = $false }
 }

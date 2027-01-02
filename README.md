@@ -19,6 +19,8 @@ Needs Windows 10 or 11. Run it on **one PC at a time**: Roblox disconnects an ac
 - If it cannot read the price or your credits, it tries to buy 1 anyway.
 - Buys the most allowed at once by typing the amount. If the game glitches on that, it buys single copies fast instead.
 - Buys resale listings well below their usual price, and a few rising items, within daily limits.
+- Leaves items alone that only just started reselling (`ResaleWaitDays`, 3 days), because those prices usually fall fast.
+- Before paying a reseller, it checks the item and price in the game's confirm box and cancels if either is wrong.
 - Grabs anything listed for next to nothing (100 credits or less, `StealPrice` in settings.json) right away.
 - Jumps so you aren't kicked for idling, rejoins after disconnects, waits out server resets.
 - Tracks fights. **F6** bets on a random fighter, **F7** on the best guess. It never bets without a key press.
